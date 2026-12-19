@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>John Axen — Mobile preview</title>
+  <style>
+    :root { --ink:#0b0b0d; --ivory:#f7f2e8; --gold:#c6a15b; --gold-2:#e4c88e; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; font-family: "Segoe UI", system-ui, sans-serif;
+      background: radial-gradient(900px 500px at 50% -10%, #26262e, #0b0b0d 60%);
+      color: var(--ivory); display: flex; flex-direction: column; align-items: center;
+      padding: 22px 16px 30px; gap: 16px;
+    }
+    header { text-align: center; }
+    h1 { font-family: Georgia, serif; font-weight: 600; margin: 0; font-size: 1.25rem; letter-spacing: .3px; }
+    header p { margin: 4px 0 0; color: #a8a194; font-size: 11.5px; letter-spacing: .14em; text-transform: uppercase; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; max-width: 760px; }
+    .tabs button {
+      background: transparent; border: 1px solid rgba(247,242,232,.18); color: #d8d2c6;
+      padding: 7px 12px; border-radius: 999px; font-size: 11.5px; cursor: pointer; transition: .15s;
+    }
+    .tabs button:hover { border-color: var(--gold); color: var(--gold-2); }
+    .tabs button.active { background: linear-gradient(135deg, var(--gold-2), var(--gold)); color: #17130a; border-color: transparent; font-weight: 700; }
+    .stage {
+      width: 395px; height: 832px; flex: 0 0 auto;
+      transform-origin: top center; transition: transform .18s ease;
+    }
+    .phone {
+      position: relative; width: 395px; height: 832px; border-radius: 52px;
+      background: #000; border: 9px solid #1b1b1f;
+      box-shadow: 0 40px 90px rgba(0,0,0,.65), 0 0 0 1px rgba(198,161,91,.25), inset 0 0 0 1px rgba(255,255,255,.06);
+      overflow: hidden; flex: 0 0 auto;
+    }
+    .notch {
+      position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+      width: 132px; height: 26px; background: #000; border-radius: 0 0 18px 18px; z-index: 5;
+    }
+    .status {
+      position: absolute; top: 0; left: 0; right: 0; height: 26px; z-index: 4;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 20px; font-size: 10px; font-weight: 600; color: #f7f2e8;
+      background: #0b0b0d; letter-spacing: .3px;
+    }
+    .status .right { display: flex; gap: 5px; align-items: center; opacity: .9; }
+    .status .bars { letter-spacing: -1px; }
+    iframe { position: absolute; top: 26px; left: 0; width: 100%; height: calc(100% - 26px); border: 0; background: var(--ivory); }
+    .caption { color: #a8a194; font-size: 11.5px; text-align: center; max-width: 420px; line-height: 1.5; }
+    .caption strong { color: var(--gold-2); font-weight: 600; }
+    .home-bar { position: absolute; bottom: 7px; left: 50%; transform: translateX(-50%); width: 120px; height: 4px; border-radius: 99px; background: rgba(247,242,232,.55); z-index: 6; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>JOHN AXEN</h1>
+    <p>Mobile preview · 390 × 806</p>
+  </header>
+
+  <div class="tabs" id="tabs">
+    <button data-go="home" class="active">Shop</button>
+    <button data-go="product">Product</button>
+    <button data-go="custom">Customiser</button>
+    <button data-go="cart">Cart</button>
+    <button data-go="checkout">Checkout</button>
+    <button data-go="orders">Orders</button>
+    <button data-go="contact">Contact</button>
+    <button data-go="admin">Admin</button>
+    <button data-go="vendor">Vendor</button>
+  </div>
+
+  <div class="stage" id="stage">
+    <div class="phone" id="phone">
+      <div class="status"><span>9:41</span><span class="right"><span class="bars">▂▄▆</span><span>5G</span><span>▮</span></span></div>
+      <div class="notch"></div>
+      <iframe id="frame" src="index.html#/store" title="John Axen App mobile preview"></iframe>
+      <div class="home-bar"></div>
+    </div>
+  </div>
+
+  <p class="caption" id="caption"><strong>Shop</strong> — the same app served at 390px wide, with the mobile header, filters and product grid.</p>
+
+  <script>
+    const frame = document.getElementById("frame");
+    const caption = document.getElementById("caption");
+    const tabs = document.getElementById("tabs");
+
+    const CAPTIONS = {
+      home: "<strong>Shop</strong> — mobile storefront with centred logo, profile, search and filters.",
+      product: "<strong>Product</strong> — image above size-wise inventory, colour swatches and quantity inputs.",
+      custom: "<strong>Customiser</strong> — canvas above the controls on mobile; drag, resize and rotate artwork.",
+      cart: "<strong>Cart</strong> — stacked line items and a full-width summary below.",
+      checkout: "<strong>Checkout</strong> — company, delivery, PIN check and payment on one scroll.",
+      orders: "<strong>Orders</strong> — order history and status badges.",
+      contact: "<strong>Contact</strong> — company details, tap-to-call number and clickable email.",
+      admin: "<strong>Admin</strong> — the operations dashboard at phone width.",
+      vendor: "<strong>Vendor</strong> — purchase orders assigned to the vendor account."
+    };
+
+    function ready() {
+      try { return frame.contentWindow && frame.contentWindow.JA; } catch (e) { return null; }
+    }
+
+    function go(kind) {
+      const w = frame.contentWindow;
+      const JA = ready();
+      if (!JA) { frame.src = "index.html#/store"; return; }
+      const app = w.JA;
+
+      if (kind === "admin") { app.state.session = "u-admin"; app.save(); w.location.hash = "#/admin"; }
+      else if (kind === "vendor") { app.state.session = "u-vendor"; app.save(); w.location.hash = "#/vendor"; }
+      else if (kind === "orders") { app.state.session = "u-buyer"; app.save(); w.location.hash = "#/orders"; }
+      else if (kind === "custom") { app.state.session = "u-buyer"; app.save(); w.location.hash = "#/customize/p1?colour=Ivory"; }
+      else if (kind === "product") { w.location.hash = "#/product/p1?colour=Ivory"; }
+      else if (kind === "contact") { w.location.hash = "#/contact"; }
+      else if (kind === "cart") { w.location.hash = "#/cart"; }
+      else if (kind === "checkout") {
+        app.state.session = "u-buyer"; app.save();
+        if (!app.state.cart.length) {
+          app.addToCart({ productId: "p1", colour: "Ivory", sizes: { M: 10, L: 5 }, mode: "order" });
+        }
+        w.location.hash = "#/checkout";
+      } else { w.location.hash = "#/store"; }
+
+      w.JA.render();
+      tabs.querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.go === kind));
+      caption.innerHTML = CAPTIONS[kind] || CAPTIONS.home;
+    }
+
+    tabs.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-go]");
+      if (b) go(b.dataset.go);
+    });
+
+    frame.addEventListener("load", () => {
+      try {
+        if (frame.contentWindow.JA) frame.contentWindow.JA.render();
+      } catch (e) { /* same-origin only */ }
+    });
+
+    /* Fit the whole phone in the window on shorter screens */
+    const stage = document.getElementById("stage");
+    function fit() {
+      const avail = window.innerHeight - 200;
+      const s = Math.max(0.5, Math.min(1, avail / 832));
+      stage.style.transform = "scale(" + s + ")";
+      stage.style.marginBottom = (-(1 - s) * 832) + "px";
+    }
+    window.addEventListener("resize", fit);
+    fit();
+  </script>
+</body>
+</html>
