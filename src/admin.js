@@ -66,7 +66,7 @@ window.JA = window.JA || {};
 
     const tabs = [
       ["overview", "Overview"], ["categories", "Manage Categories"], ["products", "Manage Products"], ["inventory", "Inventory"],
-      ["orders", "Orders"], ["vendors", "Vendor POs"], ["ai", "AI Studio"], ["settings", "Settings"]
+      ["orders", "Orders"], ["payments", "Payments"], ["vendors", "Vendor POs"], ["ai", "AI Studio"], ["settings", "Settings"]
     ];
     const tabPermission = {
       overview: "admin",
@@ -74,6 +74,7 @@ window.JA = window.JA || {};
       products: "products",
       inventory: "inventory",
       orders: "orders",
+      payments: "payments",
       vendors: "vendors",
       ai: "admin",
       settings: "settings"
@@ -87,6 +88,7 @@ window.JA = window.JA || {};
     else if (tab === "products") body = viewProducts(q);
     else if (tab === "inventory") body = viewInventory(q);
     else if (tab === "orders") body = viewOrders();
+    else if (tab === "payments") body = viewPayments();
     else if (tab === "vendors") body = viewVendors();
     else if (tab === "ai") body = viewAIStudio();
     else if (tab === "settings") body = viewSettings();
@@ -115,6 +117,7 @@ window.JA = window.JA || {};
         if (tab === "products") mountProducts(q, root);
         if (tab === "inventory") mountInventory(root);
         if (tab === "orders") mountOrders(root);
+        if (tab === "payments") mountPayments(root);
         if (tab === "vendors") mountVendors(root);
         if (tab === "ai") mountAIStudio(root);
         if (tab === "settings") mountSettings(root);
@@ -1105,16 +1108,23 @@ window.JA = window.JA || {};
   }
 
   /* ---------------- Orders ---------------- */
+  /* Online orders can only be fulfilled after a full, server-verified payment is recorded.
+     Quote orders and manually settled offline payments (marked Paid by an admin) are allowed. */
+  function paymentBlocksFulfilment(o) {
+    return !!o && o.mode !== "quote" && o.paymentStatus !== "Paid";
+  }
+
   function viewOrders() {
     const orders = JA.state.orders;
     return `
+      <p class="small muted" style="margin-bottom:10px">Dispatch is allowed only when payment status is <strong>Paid</strong>. Pending, failed or partially paid online orders are blocked until the balance is received. Gateway payments are marked paid automatically after server verification.</p>
       <div class="table-wrap"><table class="data">
         <thead><tr><th>Order</th><th>Company</th><th>Qty</th><th>Total</th><th>Payment</th><th>Fulfilment</th><th>Actions</th></tr></thead>
         <tbody>${orders.length ? orders.map(o => `<tr>
           <td><a class="link" href="#/order/${o.id}">${esc(o.id)}</a><br/><span class="tiny muted">${JA.fmtDate(o.createdAt)}</span></td>
           <td>${esc(o.company)}<br/><span class="tiny muted">${esc(o.contact)}</span></td>
-          <td>${orderQty(o)}</td><td>${money(o.total)}</td>
-          <td><select class="select-sm" data-pay="${o.id}">${JA.PAY_STATUSES.map(s => `<option ${o.paymentStatus === s ? "selected" : ""}>${s}</option>`).join("")}</select></td>
+          <td>${orderQty(o)}</td><td>${money(o.total)}${Number(o.amountPaid) > 0 && Number(o.amountPaid) < Number(o.total) ? `<br/><span class="tiny muted">Paid ${money(o.amountPaid)}</span>` : ""}</td>
+          <td><select class="select-sm" data-pay="${o.id}">${JA.PAY_STATUSES.map(s => `<option ${o.paymentStatus === s ? "selected" : ""}>${s}</option>`).join("")}</select>${o.paymentId ? `<br/><span class="tiny muted" title="${esc(o.paymentId)}">${esc(o.paymentId)}</span>` : ""}${o.mode !== "quote" && o.paymentStatus !== "Paid" && !o.paymentId ? `<br/><span class="tiny" style="color:#a33a35">Payment pending</span>` : ""}</td>
           <td><select class="select-sm" data-status="${o.id}">${JA.ORDER_STATUSES.map(s => `<option ${o.status === s ? "selected" : ""}>${s}</option>`).join("")}</select></td>
           <td><div class="table-actions">
             ${!o.stockDeducted && !["Shipped", "Delivered", "Cancelled"].includes(o.status) ? `<button class="btn btn-sm" data-dispatch="${o.id}">Dispatch</button>` : ""}
@@ -1129,6 +1139,11 @@ window.JA = window.JA || {};
       const o = JA.state.orders.find(x => x.id === sel.dataset.status);
       if (!o) return;
       const next = sel.value;
+      if (["Shipped", "Delivered"].includes(next) && paymentBlocksFulfilment(o)) {
+        sel.value = o.status;
+        JA.toast("Payment not captured yet — " + o.id + " cannot be fulfilled until it is fully paid" + (o.paymentStatus === "Partially Paid" ? " (balance pending)." : "."), true);
+        return;
+      }
       if (["Shipped", "Delivered"].includes(next) && !o.stockDeducted) {
         if (!confirm("Dispatch stock now? Physical stock will be deducted once for " + o.id + ".")) { sel.value = o.status; return; }
         JA.deductOrderStock(o);
@@ -1140,19 +1155,386 @@ window.JA = window.JA || {};
     root.querySelectorAll("[data-pay]").forEach(sel => sel.addEventListener("change", () => {
       const o = JA.state.orders.find(x => x.id === sel.dataset.pay);
       if (!o) return;
-      o.paymentStatus = sel.value;
-      o.timeline.push({ at: JA.today(), text: "Payment status set to " + sel.value });
+      const next = sel.value, prev = o.paymentStatus;
+      if (next === prev) return;
+      if (["Paid", "Partially Paid"].includes(next) && !o.paymentId) {
+        if (!confirm("Mark " + o.id + " as " + next + " manually?\n\nUse this only for offline payments (bank transfer / cash) confirmed outside Razorpay. Gateway payments are marked automatically only after server verification.")) { sel.value = prev; return; }
+        if (next === "Paid") { o.amountPaid = Number(o.total) || 0; o.dueNow = 0; o.advanceApplies = false; }
+        o.paymentMethod = "Manual / offline";
+        o.paymentGateway = o.paymentGateway && o.paymentGateway !== "Razorpay" ? o.paymentGateway : "Manual";
+        o.timeline.push({ at: JA.today(), text: "Payment marked " + next + " manually by " + JA.user().name + " (offline settlement)" });
+      } else if (!["Paid", "Partially Paid"].includes(next) && ["Paid", "Partially Paid"].includes(prev)) {
+        if (!confirm("Change payment status from " + prev + " to " + next + "?\n\nGateway transactions are not changed by this. Use Payment Management to process refunds for verified payments.")) { sel.value = prev; return; }
+        o.timeline.push({ at: JA.today(), text: "Payment status set to " + next + " manually by " + JA.user().name });
+      } else {
+        o.timeline.push({ at: JA.today(), text: "Payment status set to " + next + " by " + JA.user().name });
+      }
+      o.paymentStatus = next;
       JA.save(); JA.render(); JA.toast("Payment status updated.");
     }));
     root.querySelectorAll("[data-dispatch]").forEach(b => b.addEventListener("click", () => {
       const o = JA.state.orders.find(x => x.id === b.dataset.dispatch);
       if (!o) return;
+      if (paymentBlocksFulfilment(o)) {
+        JA.toast("Payment not captured yet — dispatch is blocked for " + o.id + " until it is fully paid.", true);
+        return;
+      }
       if (!confirm("Dispatch " + o.id + " and deduct stock?")) return;
       JA.deductOrderStock(o);
       o.status = "Shipped";
       o.timeline.push({ at: JA.today(), text: "Dispatched · stock deducted" });
       JA.save(); JA.render(); JA.toast("Order dispatched.");
     }));
+  }
+
+  /* ---------------- Payment Management ---------------- */
+  function payBadge(status) {
+    const map = {
+      paid: ["Paid", "ok"], created: ["Pending", "warn"], cancelled: ["Cancelled", "bad"],
+      partially_refunded: ["Partially Refunded", "info"], refunded: ["Refunded", "info"],
+      captured: ["Captured", "ok"], failed: ["Failed", "bad"], authorized: ["Authorized", "warn"],
+      processed: ["Processed", "ok"], pending: ["Pending", "warn"], refund_pending: ["Refund pending", "warn"]
+    };
+    const key = String(status || "").toLowerCase();
+    const m = map[key] || [status || "—", ""];
+    return `<span class="badge ${m[1]}">${esc(m[0])}</span>`;
+  }
+  const paiseMoney = (p) => money(Math.round(Number(p || 0)) / 100);
+
+  function localPaymentsOverview() {
+    const orders = (JA.state.orders || []).slice();
+    const payOrders = orders.filter(o => o.mode !== "quote");
+    const verifiedPaid = payOrders.reduce((n, o) => n + (Number(o.amountPaid) || 0), 0);
+    const verifiedRefunded = payOrders.reduce((n, o) => n + (Number(o.amountRefunded) || 0), 0);
+    const pending = payOrders.filter(o => ["Pending", "Failed"].includes(o.paymentStatus));
+    const failed = payOrders.filter(o => o.paymentStatus === "Failed");
+    return `
+      <div class="panel" style="margin-top:16px">
+        <div class="panel-head"><h2>Order-wise payment status (this browser)</h2><span class="badge">${payOrders.length} online order${payOrders.length === 1 ? "" : "s"}</span></div>
+        <p class="small muted" style="margin-bottom:10px">Orders saved in this browser. Rows paid through Razorpay show server-confirmed amounts, payment IDs and refunds.</p>
+        <div class="kpis" style="margin-bottom:14px">
+          <div class="kpi"><span>Verified paid</span><strong>${paiseMoney(verifiedPaid * 100)}</strong></div>
+          <div class="kpi"><span>Refunded</span><strong>${paiseMoney(verifiedRefunded * 100)}</strong></div>
+          <div class="kpi"><span>Payment pending</span><strong>${pending.length}</strong></div>
+          <div class="kpi"><span>Last status failed</span><strong>${failed.length}</strong></div>
+        </div>
+        ${payOrders.length ? `<div class="table-wrap"><table class="data">
+          <thead><tr><th>Order</th><th>Customer</th><th>Type</th><th>Order value</th><th>Paid</th><th>Refunded</th><th>Payment status</th><th>Transaction ID</th><th>Fulfilment</th><th></th></tr></thead>
+          <tbody>${payOrders.map(o => {
+            const paid = Number(o.amountPaid) || 0;
+            const refunded = Number(o.amountRefunded) || 0;
+            const type = o.paymentLookupKey ? "Razorpay" : (o.paymentStatus === "Paid" ? "Legacy / manual" : "Not started");
+            return `<tr>
+              <td><strong>${esc(o.id)}</strong><br/><span class="tiny muted">${JA.fmtDate(o.createdAt)}</span></td>
+              <td>${esc(o.company)}<br/><span class="tiny muted">${esc(o.contact || "")}</span></td>
+              <td>${type}<br/><span class="tiny muted">${esc(o.paymentMethod || "")}</span></td>
+              <td>${money(o.total)}</td>
+              <td>${paid > 0 ? paiseMoney(paid * 100) : "—"}</td>
+              <td>${refunded > 0 ? paiseMoney(refunded * 100) : "—"}</td>
+              <td>${JA.badge(o.paymentStatus)}</td>
+              <td>${o.paymentId ? `<code class="tiny">${esc(o.paymentId)}</code>` : "—"}</td>
+              <td>${JA.badge(o.status)}</td>
+              <td><a class="btn btn-ghost btn-sm" href="#/order/${encodeURIComponent(o.id)}">View</a></td>
+            </tr>`;
+          }).join("")}</tbody></table></div>` : `<div class="empty-state" style="padding:22px"><p class="small muted">No online orders yet in this browser.</p></div>`}
+      </div>`;
+  }
+
+  function viewPayments() {
+    return `
+      <div id="pay-admin-root">
+        <div class="panel" style="margin-bottom:16px">
+          <div class="panel-head"><h2>Payment Management</h2><span class="badge gold">Razorpay</span></div>
+          <div id="pay-admin-connect"><div class="hint">Checking payment server…</div></div>
+        </div>
+        <div id="pay-admin-body"></div>
+        ${localPaymentsOverview()}
+      </div>`;
+  }
+
+  function openRefundModal(paymentId, refundablePaise, appOrderId, onDone) {
+    const maxRupees = Math.round(Number(refundablePaise || 0)) / 100;
+    if (!(maxRupees > 0)) { JA.toast("Nothing is refundable on this payment.", true); return; }
+    JA.openModal("Issue refund · " + appOrderId, `
+      <form id="refund-form" class="stack">
+        <div class="notice">The refund goes back to the customer’s original payment method through Razorpay. Refunds cannot be cancelled once processed. Every refund is recorded with its refund ID and status.</div>
+        <div class="between"><span class="small muted">Payment ID</span><code class="small">${esc(paymentId)}</code></div>
+        <div class="between"><span class="small muted">Maximum refundable</span><strong>${JA.money(maxRupees)}</strong></div>
+        <div class="field"><label>Refund amount (INR) *</label><input class="input" name="amount" type="number" min="1" max="${maxRupees}" step="0.01" value="${maxRupees}" required /></div>
+        <div class="field"><label>Reason *</label><input class="input" name="reason" required maxlength="200" placeholder="e.g. Order cancelled before dispatch" /></div>
+        <div id="refund-error" class="notice" style="display:none;border-color:#e3b9b4;background:#f7e4e2;color:#7c2d28"></div>
+        <button class="btn btn-block" type="submit">Refund via Razorpay</button>
+        <div class="hint">Full refund by default — reduce the amount for a partial refund. Refund status updates from Razorpay webhooks or the Recheck action.</div>
+      </form>`, {
+      onMount(body) {
+        const form = body.querySelector("#refund-form");
+        const errEl = body.querySelector("#refund-error");
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          errEl.style.display = "none";
+          const amount = Number(form.amount.value);
+          const reason = form.reason.value.trim();
+          if (!(amount > 0)) { errEl.textContent = "Enter a refund amount greater than zero."; errEl.style.display = ""; return; }
+          if (amount > maxRupees + 0.001) { errEl.textContent = "Refund amount cannot exceed " + JA.money(maxRupees) + "."; errEl.style.display = ""; return; }
+          if (!reason) { errEl.textContent = "A refund reason is required."; errEl.style.display = ""; return; }
+          const btn = form.querySelector("button[type=submit]");
+          btn.disabled = true; btn.textContent = "Processing refund…";
+          try {
+            const res = await JA.payments.adminRequest("/api/admin/payments/refund", {
+              method: "POST",
+              body: { paymentId, amountPaise: Math.round(amount * 100), reason, idempotencyKey: "rf-" + appOrderId + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8) }
+            });
+            JA.closeModal();
+            JA.toast(res.refundStatus === "processed" ? "Refund processed." : "Refund initiated — pending until Razorpay processes it.");
+            if (onDone) onDone();
+          } catch (err) {
+            btn.disabled = false; btn.textContent = "Refund via Razorpay";
+            if (err.code === "ADMIN_AUTH_REQUIRED") { JA.closeModal(); JA.toast("Admin session expired. Reconnect the payment console.", true); if (onDone) onDone(true); return; }
+            errEl.textContent = err.message || "Refund failed. Please try again.";
+            errEl.style.display = "";
+          }
+        });
+      }
+    });
+  }
+
+  function mountPayments(root) {
+    const connectEl = root.querySelector("#pay-admin-connect");
+    const bodyEl = root.querySelector("#pay-admin-body");
+    if (!connectEl || !bodyEl) return;
+    const api = JA.payments;
+    if (!api) { connectEl.innerHTML = `<div class="notice">Payment module failed to load. Reload the page and try again.</div>`; return; }
+    let filters = { q: "", status: "", from: "", to: "" };
+
+    function queryString() {
+      const p = new URLSearchParams();
+      Object.keys(filters).forEach(k => { if (filters[k]) p.set(k, filters[k]); });
+      const s = p.toString();
+      return s ? "?" + s : "";
+    }
+
+    function renderDisconnected(message) {
+      bodyEl.innerHTML = "";
+      connectEl.innerHTML = `
+        <form id="pay-connect-form" class="pay-connect">
+          <div class="notice">The Payment Management console reads and refunds payments through the secure payment server. Enter the <strong>payment admin password</strong> configured on the server (<code>ADMIN_PASSWORD</code>). It is separate from shop logins and is never stored in the browser.</div>
+          ${message ? `<div class="notice" style="border-color:#e3b9b4;background:#f7e4e2;color:#7c2d28">${esc(message)}</div>` : ""}
+          <div class="between wrap" style="align-items:flex-end">
+            <div class="field grow" style="min-width:220px"><label>Payment admin password</label><input class="input" type="password" name="password" required autocomplete="current-password" placeholder="Enter server admin password" /></div>
+            <button class="btn" type="submit">Connect payment console</button>
+          </div>
+          <div class="hint">If <code>ADMIN_PASSWORD</code> is not set, the server generates a password at startup and prints it in its console log (intended for local testing only).</div>
+        </form>`;
+      const form = connectEl.querySelector("#pay-connect-form");
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const btn = form.querySelector("button[type=submit]");
+        btn.disabled = true; btn.textContent = "Connecting…";
+        try { await api.adminLogin(form.password.value); await loadData(); }
+        catch (err) { btn.disabled = false; btn.textContent = "Connect payment console"; renderDisconnected(err.message || "Could not connect to the payment server."); }
+      });
+    }
+
+    async function loadData() {
+      if (!api.adminToken()) { renderDisconnected(""); return; }
+      connectEl.innerHTML = `<div class="hint">Connecting to payment server…</div>`;
+      bodyEl.innerHTML = `<div class="panel"><div class="hint">Loading payment records…</div></div>`;
+      try {
+        const data = await api.adminRequest("/api/admin/payments" + queryString());
+        renderConnected(data);
+      } catch (err) {
+        if (err.code === "ADMIN_AUTH_REQUIRED") { renderDisconnected("Your payment console session expired. Enter the admin password again."); return; }
+        connectEl.innerHTML = `
+          <div class="notice" style="border-color:#e3b9b4;background:#f7e4e2;color:#7c2d28"><strong>Payment server not reachable.</strong> ${esc(err.message || "")} Local order records below are still available; live gateway data appears once the payment backend is running and this console is connected.</div>
+          <div class="row" style="margin-top:10px"><button class="btn btn-sm" id="pay-retry-load">Retry connection</button><button class="btn btn-ghost btn-sm" id="pay-change-pw">Use a different password</button></div>`;
+        bodyEl.innerHTML = "";
+        connectEl.querySelector("#pay-retry-load").addEventListener("click", loadData);
+        connectEl.querySelector("#pay-change-pw").addEventListener("click", () => { api.adminLogout(); renderDisconnected(""); });
+      }
+    }
+
+    async function exportReport(btn) {
+      const original = btn.textContent;
+      btn.disabled = true; btn.textContent = "Preparing…";
+      try {
+        const q = queryString().replace(/^\?/, "");
+        const out = await api.adminExport(q);
+        const url = URL.createObjectURL(out.blob);
+        const a = document.createElement("a");
+        a.href = url; a.download = out.filename; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        JA.toast("Payment report exported: " + out.filename);
+      } catch (err) {
+        if (err.code === "ADMIN_AUTH_REQUIRED") { renderDisconnected("Your payment console session expired. Enter the admin password again."); return; }
+        JA.toast(err.message || "Could not export the payment report.", true);
+      }
+      btn.disabled = false; btn.textContent = original;
+    }
+
+    function renderConnected(data) {
+      const st = data.stats;
+      const envLabel = st.environment === "live" ? "LIVE MODE" : st.environment === "test" ? "TEST MODE" : st.environment === "mock" ? "MOCK MODE (local tests)" : "NOT CONFIGURED";
+      const envClass = st.environment === "live" ? "ok" : st.environment === "test" ? "warn" : "bad";
+      connectEl.innerHTML = `
+        <div class="between wrap">
+          <div class="row wrap"><span class="badge ${envClass}">${envLabel}</span><span class="small muted">Connected as payments admin · refreshed ${esc(JA.fmtDateTime(data.generatedAt))}</span></div>
+          <div class="row"><button class="btn btn-ghost btn-sm" id="pay-refresh">Refresh</button><button class="btn btn-ghost btn-sm" id="pay-disconnect">Disconnect</button></div>
+        </div>`;
+      connectEl.querySelector("#pay-refresh").addEventListener("click", loadData);
+      connectEl.querySelector("#pay-disconnect").addEventListener("click", () => { api.adminLogout(); renderDisconnected("Disconnected from the payment console."); });
+
+      const kpi = (label, value, sub) => `<div class="kpi"><span>${label}</span><strong>${value}</strong>${sub ? `<small class="kpi-sub">${sub}</small>` : ""}</div>`;
+      const notices = [];
+      if (st.environment === "mock") notices.push(`<div class="notice" style="margin-bottom:14px"><strong>Mock mode:</strong> the server is running with <code>PAYMENTS_MODE=mock</code>. No real money moves — use this only for local testing.</div>`);
+      if (st.environment === "unconfigured") notices.push(`<div class="notice" style="margin-bottom:14px"><strong>Razorpay keys not configured:</strong> add <code>RAZORPAY_KEY_ID</code> and <code>RAZORPAY_KEY_SECRET</code> to the server environment to start accepting payments.</div>`);
+      if (!data.webhookConfigured) notices.push(`<div class="notice" style="margin-bottom:14px"><strong>Webhook secret not set:</strong> add <code>RAZORPAY_WEBHOOK_SECRET</code> and point Razorpay webhooks to <code>/api/webhooks/razorpay</code> (events: payment.captured, payment.failed, payment.authorized, order.paid, refund.created, refund.processed, refund.failed).</div>`);
+      if (st.duplicateCount > 0) notices.push(`<div class="notice" style="margin-bottom:14px"><strong>${st.duplicateCount} duplicate / mismatched payment(s)</strong> (${paiseMoney(st.duplicatePaidPaise)}) were captured but are excluded from collected totals. Review the Transactions table and refund them if needed.</div>`);
+
+      const statusOpts = [["", "All statuses"], ["paid", "Paid"], ["pending", "Pending / cancelled / abandoned"], ["failed", "Failed (no capture)"], ["partially_refunded", "Partially refunded"], ["refunded", "Refunded"], ["duplicate", "Duplicate payment flagged"]];
+      const orderRows = data.orders.map(o => {
+        const customer = o.customer || {};
+        return `<tr>
+          <td><strong>${esc(o.appOrderId)}</strong><br/><span class="tiny muted">${esc(o.providerOrderId)}</span><br/><span class="tiny muted">Receipt ${esc(o.receipt)}</span></td>
+          <td>${esc(customer.name || "—")}<br/><span class="tiny muted">${esc(customer.company || "")}</span><br/><span class="tiny muted">${esc(customer.email || customer.mobile || "")}</span></td>
+          <td>${o.mode === "mock" ? "Mock test" : (o.environment === "live" ? "Live" : "Test")}<br/><span class="tiny muted">${esc(o.paymentKind)} · ${o.items.length} item${o.items.length === 1 ? "" : "s"}</span></td>
+          <td>${paiseMoney(o.orderTotalPaise)}<br/><span class="tiny muted">Due now ${paiseMoney(o.amountPaise)}</span></td>
+          <td>${paiseMoney(o.capturedPaise)}${o.refundPendingPaise > 0 ? `<br/><span class="tiny muted">Pending refund ${paiseMoney(o.refundPendingPaise)}</span>` : ""}</td>
+          <td>${paiseMoney(o.refundedPaise)}</td>
+          <td>${payBadge(o.status)}${o.paymentId ? `<br/><span class="tiny muted">${esc(o.paymentId)}</span>` : ""}${o.latestFailure ? `<br/><span class="tiny" style="color:#a33a35">${esc(o.latestFailure.description || o.latestFailure.code || "Payment failed")}</span>` : ""}</td>
+          <td class="small">${esc(JA.fmtDateTime(o.createdAt))}${o.paidAt ? `<br/><span class="tiny muted">Paid ${esc(JA.fmtDateTime(o.paidAt))}</span>` : ""}</td>
+          <td><div class="table-actions"><button class="btn btn-ghost btn-sm" type="button" data-pay-reconcile="${esc(o.providerOrderId)}">${o.mode === "mock" ? "Refresh" : "Recheck"}</button></div></td>
+        </tr>`;
+      }).join("");
+
+      const txRows = [];
+      data.orders.forEach(o => (o.transactions || []).forEach(t => txRows.push({ t, o })));
+      const txHtml = txRows.map(({ t, o }) => `<tr>
+          <td><code class="tiny">${esc(t.paymentId)}</code></td>
+          <td><a class="link" href="#/order/${encodeURIComponent(o.appOrderId)}">${esc(o.appOrderId)}</a><br/><span class="tiny muted">${esc(o.customer.name || "")}</span></td>
+          <td>${paiseMoney(t.amountPaise)}</td>
+          <td>${esc(t.method ? JA.payments.methodLabel(t.method) : "—")}</td>
+          <td>${payBadge(t.status)}${t.duplicateOfPaid ? ` <span class="badge bad">Duplicate</span>` : ""}${t.signatureVerified ? `<br/><span class="tiny muted">Signature verified</span>` : ""}</td>
+          <td>${t.errorDescription || t.errorCode ? `<span class="tiny" style="color:#a33a35">${esc(t.errorDescription || t.errorCode)}</span>${t.errorCode && t.errorDescription ? `<br/><span class="tiny muted">${esc(t.errorCode)}</span>` : ""}` : "—"}</td>
+          <td class="small">${esc(JA.fmtDateTime(t.createdAt))}</td>
+          <td>${t.refundablePaise > 0 ? `<button class="btn btn-ghost btn-sm" type="button" data-pay-refund="${esc(t.paymentId)}" data-refundable="${t.refundablePaise}" data-app-order="${esc(o.appOrderId)}">Refund</button>` : "—"}</td>
+        </tr>`).join("");
+
+      const refundHtml = data.refunds.map(r => `<tr>
+          <td><code class="tiny">${esc(r.refundId)}</code></td>
+          <td><code class="tiny">${esc(r.paymentId)}</code><br/><a class="link tiny" href="#/order/${encodeURIComponent(r.appOrderId)}">${esc(r.appOrderId)}</a></td>
+          <td>${paiseMoney(r.amountPaise)}</td>
+          <td>${payBadge(r.status)}</td>
+          <td>${esc(r.reason || "—")}</td>
+          <td class="small">${esc(JA.fmtDateTime(r.updatedAt || r.createdAt))}</td>
+        </tr>`).join("");
+
+      const customerHtml = data.customers.map(c => `<tr>
+          <td><strong>${esc(c.name || "—")}</strong><br/><span class="tiny muted">${esc(c.company || "")}</span></td>
+          <td>${esc(c.email || "—")}<br/><span class="tiny muted">${esc(c.mobile || "")}</span></td>
+          <td>${c.ordersCount}</td>
+          <td>${c.paidOrders} paid · ${c.pendingOrders} pending</td>
+          <td>${c.failedAttempts}</td>
+          <td>${paiseMoney(c.capturedPaise)}</td>
+          <td>${paiseMoney(c.refundedPaise)}</td>
+          <td><strong>${paiseMoney(c.netPaise)}</strong></td>
+          <td class="small">${esc(JA.fmtDateTime(c.lastPaymentAt))}</td>
+        </tr>`).join("");
+
+      const webhookHtml = data.webhooks.map(w => `<tr>
+          <td><code class="tiny">${esc(w.eventId)}</code></td>
+          <td>${esc(w.eventType || "—")}</td>
+          <td>${w.signatureValid ? `<span class="badge ok">Verified</span>` : `<span class="badge bad">Invalid</span>`}</td>
+          <td>${w.processed ? `<span class="badge ok">Processed</span>` : `<span class="badge warn">Not processed</span>`}</td>
+          <td class="small">${esc(JA.fmtDateTime(w.receivedAt))}</td>
+          <td>${w.error ? `<span class="tiny" style="color:#a33a35">${esc(w.error)}</span>` : "—"}</td>
+        </tr>`).join("");
+
+      bodyEl.innerHTML = `
+        <div class="kpis">
+          ${kpi("Net collected", paiseMoney(st.netCollectedPaise), `Gross ${paiseMoney(st.grossCollectedPaise)}`)}
+          ${kpi("Successful payments", String(st.successfulCount), "Captured transactions")}
+          ${kpi("Failed payments", String(st.failedCount), "Declined / cancelled attempts")}
+          ${kpi("Pending payments", String(st.pendingCount), `${paiseMoney(st.pendingAmountPaise)} awaiting`)}
+          ${kpi("Refunded", paiseMoney(st.refundedPaise), `${st.refundProcessedCount} processed refund${st.refundProcessedCount === 1 ? "" : "s"}`)}
+          ${kpi("Refund pending", paiseMoney(st.refundPendingPaise), `${st.refundPendingCount} pending · ${st.refundFailedCount} failed`)}
+          ${kpi("Advance collected", paiseMoney(st.advanceCollectedPaise), "Part-payments on orders")}
+          ${kpi("Payment orders", String(st.orderCount), `${st.paidOrderCount} paid · ${st.duplicateCount} duplicate flagged`)}
+        </div>
+        ${notices.join("")}
+        <form id="pay-filters" class="panel" style="margin-bottom:16px">
+          <div class="panel-head"><h2>Payment records</h2><span class="small muted">Showing ${data.orders.length} of ${st.orderCount} payment order${st.orderCount === 1 ? "" : "s"}</span></div>
+          <div class="pay-filter-grid">
+            <div class="field"><label>Search</label><input class="input" name="q" value="${esc(data.filters.q)}" placeholder="Order, payment ID, customer, email" /></div>
+            <div class="field"><label>Payment status</label><select class="select" name="status">${statusOpts.map(([v, l]) => `<option value="${v}" ${data.filters.status === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+            <div class="field"><label>From</label><input class="input" type="date" name="from" value="${esc(data.filters.from)}" /></div>
+            <div class="field"><label>To</label><input class="input" type="date" name="to" value="${esc(data.filters.to)}" /></div>
+            <div class="field pay-filter-actions"><label>Actions</label><div class="row wrap"><button class="btn btn-sm" type="submit">Apply</button><button class="btn btn-ghost btn-sm" type="button" id="pay-reset">Reset</button><button class="btn btn-ghost btn-sm" type="button" id="pay-export">Export Excel</button></div></div>
+          </div>
+        </form>
+        <div class="panel" style="margin-bottom:16px">
+          <div class="panel-head"><h2>Order-wise payments</h2><span class="small muted">Amounts in INR</span></div>
+          ${data.orders.length ? `<div class="table-wrap" style="border:0"><table class="data" style="min-width:980px">
+            <thead><tr><th>App order / Razorpay order</th><th>Customer</th><th>Type</th><th>Order total</th><th>Captured</th><th>Refunded</th><th>Status</th><th>Created / paid</th><th></th></tr></thead>
+            <tbody>${orderRows}</tbody></table></div>` : `<div class="empty-state" style="padding:24px"><p class="small muted">No payment orders match the current filters.</p></div>`}
+        </div>
+        <div class="panel" style="margin-bottom:16px">
+          <div class="panel-head"><h2>Transactions</h2><span class="small muted">${txRows.length} shown · signature-verified, captured and failed attempts</span></div>
+          ${txRows.length ? `<div class="table-wrap" style="border:0"><table class="data" style="min-width:900px">
+            <thead><tr><th>Payment transaction ID</th><th>App order / customer</th><th>Amount</th><th>Method</th><th>Status</th><th>Error</th><th>Created</th><th>Refund</th></tr></thead>
+            <tbody>${txHtml}</tbody></table></div>` : `<div class="empty-state" style="padding:24px"><p class="small muted">No transactions for the current filters.</p></div>`}
+        </div>
+        <div class="panel" style="margin-bottom:16px">
+          <div class="panel-head"><h2>Refunds</h2><span class="small muted">${data.refunds.length} shown of ${st.refundCount}</span></div>
+          ${data.refunds.length ? `<div class="table-wrap" style="border:0"><table class="data" style="min-width:780px">
+            <thead><tr><th>Refund ID</th><th>Payment / app order</th><th>Amount</th><th>Refund status</th><th>Reason</th><th>Updated</th></tr></thead>
+            <tbody>${refundHtml}</tbody></table></div>` : `<div class="empty-state" style="padding:24px"><p class="small muted">No refunds recorded.</p></div>`}
+        </div>
+        <div class="panel" style="margin-bottom:16px">
+          <div class="panel-head"><h2>Customer payment history</h2><span class="small muted">${data.customers.length} customer${data.customers.length === 1 ? "" : "s"} · all dates</span></div>
+          ${data.customers.length ? `<div class="table-wrap" style="border:0"><table class="data" style="min-width:900px">
+            <thead><tr><th>Customer</th><th>Contact</th><th>Orders</th><th>Payment state</th><th>Failed</th><th>Captured</th><th>Refunded</th><th>Net paid</th><th>Last activity</th></tr></thead>
+            <tbody>${customerHtml}</tbody></table></div>` : `<div class="empty-state" style="padding:24px"><p class="small muted">No customer payments yet.</p></div>`}
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Webhook events</h2><span class="small muted">Endpoint: POST /api/webhooks/razorpay · latest ${data.webhooks.length}</span></div>
+          ${data.webhooks.length ? `<div class="table-wrap" style="border:0"><table class="data" style="min-width:760px">
+            <thead><tr><th>Event ID</th><th>Type</th><th>Signature</th><th>Result</th><th>Received</th><th>Note</th></tr></thead>
+            <tbody>${webhookHtml}</tbody></table></div>` : `<div class="empty-state" style="padding:24px"><p class="small muted">No webhook events received yet. Configure the webhook URL in the Razorpay dashboard.</p></div>`}
+        </div>`;
+
+      const filterForm = bodyEl.querySelector("#pay-filters");
+      filterForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const fd = new FormData(filterForm);
+        filters = { q: String(fd.get("q") || "").trim(), status: String(fd.get("status") || ""), from: String(fd.get("from") || ""), to: String(fd.get("to") || "") };
+        loadData();
+      });
+      filterForm.querySelector("#pay-reset").addEventListener("click", () => { filters = { q: "", status: "", from: "", to: "" }; loadData(); });
+      filterForm.querySelector("#pay-export").addEventListener("click", (e) => exportReport(e.currentTarget));
+
+      bodyEl.querySelectorAll("[data-pay-reconcile]").forEach(btn => btn.addEventListener("click", async () => {
+        const original = btn.textContent;
+        btn.disabled = true; btn.textContent = "Checking…";
+        try {
+          const res = await api.adminRequest("/api/admin/payments/reconcile", { method: "POST", body: { providerOrderId: btn.dataset.payReconcile } });
+          JA.toast("Payment order refreshed — status: " + (res.paymentStatus || res.status || "updated") + ".");
+          await loadData();
+        } catch (err) {
+          if (err.code === "ADMIN_AUTH_REQUIRED") { renderDisconnected("Your payment console session expired. Enter the admin password again."); return; }
+          JA.toast(err.message || "Could not refresh this payment order.", true);
+          btn.disabled = false; btn.textContent = original;
+        }
+      }));
+
+      bodyEl.querySelectorAll("[data-pay-refund]").forEach(btn => btn.addEventListener("click", () => {
+        openRefundModal(btn.dataset.payRefund, Number(btn.dataset.refundable || 0), btn.dataset.appOrder, (authExpired) => {
+          if (authExpired) renderDisconnected("Your payment console session expired. Enter the admin password again.");
+          else loadData();
+        });
+      }));
+    }
+
+    if (api.adminToken()) loadData(); else renderDisconnected("");
   }
 
   /* ---------------- Vendors / POs ---------------- */

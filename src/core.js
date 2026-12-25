@@ -178,7 +178,7 @@ window.JA = window.JA || {};
     const u = JA.user();
     if (!u) return false;
     const map = {
-      platform_admin: ["admin", "catalog", "products", "inventory", "orders", "vendors", "settings"],
+      platform_admin: ["admin", "catalog", "products", "inventory", "orders", "payments", "vendors", "settings"],
       inventory: ["admin", "products", "inventory", "vendors"],
       sales: ["admin", "orders", "vendors"],
       customer: [],
@@ -445,7 +445,10 @@ window.JA = window.JA || {};
       </div>`;
     root.querySelectorAll("[data-close]").forEach(el => {
       el.addEventListener("click", (e) => {
-        if (e.target.closest(".modal") && e.currentTarget.classList.contains("modal-backdrop")) return;
+        // Only a direct click on the backdrop closes the modal. Checking the event target
+        // (not the modal's current children) keeps buttons that re-render their own contents
+        // while handling a click from bubbling into an accidental close.
+        if (el.classList.contains("modal-backdrop") && e.target !== el) return;
         JA.closeModal();
       });
     });

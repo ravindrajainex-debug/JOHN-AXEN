@@ -387,6 +387,9 @@ window.JA = window.JA || {};
     if (!lines.length) location.hash = "#/cart";
     const totals = JA.orderTotals(JA.cartSubtotal());
     const st = JA.state.settings;
+    const advanceApplies = st.advance.enabled && totals.total >= st.advance.threshold;
+    const advanceDue = advanceApplies ? Math.round(totals.total * st.advance.percent / 100) : totals.total;
+    const payLabel = "Pay Now · " + money(advanceDue);
 
     const html = `
       <section class="section">
@@ -417,12 +420,12 @@ window.JA = window.JA || {};
               </div>
 
               <div class="panel">
-                <div class="panel-head"><h2>Payment</h2><span class="badge">Sandbox</span></div>
+                <div class="panel-head"><h2>Payment</h2><span class="badge gold">Razorpay Secure</span></div>
                 <div class="stack">
-                  <label class="check"><input type="radio" name="paymode" value="pay" checked /> Pay now — UPI, cards or net banking</label>
+                  <label class="check"><input type="radio" name="paymode" value="pay" checked /> Pay now — UPI, Credit Card, Debit Card or Net Banking</label>
                   <label class="check"><input type="radio" name="paymode" value="quote" /> Request quote (bulk / customised order)</label>
                 </div>
-                ${st.advance.enabled ? `<div class="notice" style="margin-top:10px">Advance payment: ${st.advance.percent}% on orders above ${money(st.advance.threshold)}. Balance before dispatch.</div>` : ""}
+                ${advanceApplies ? `<div class="notice" style="margin-top:10px">Advance payment: ${st.advance.percent}% (${money(advanceDue)}) on orders above ${money(st.advance.threshold)}. Balance due before dispatch.</div>` : ""}
                 <div class="bank-transfer" style="margin-top:14px">
                   <div class="label">Bank transfer details</div>
                   <div class="bank-grid">
@@ -432,7 +435,7 @@ window.JA = window.JA || {};
                     <span>Account Holder’s Name</span><strong>${esc(st.bank.holder)}</strong>
                   </div>
                 </div>
-                <div class="hint" style="margin-top:10px">Payments run in sandbox mode. No card details are stored. Live Razorpay/Cashfree verification requires a server webhook.</div>
+                <div class="hint" style="margin-top:10px">Payments are processed by Razorpay Standard Checkout. Card and UPI details are entered on Razorpay’s secure checkout and are never stored on this website. Your order is confirmed automatically after the server verifies the captured payment.</div>
               </div>
 
               <div class="panel">
@@ -450,7 +453,7 @@ window.JA = window.JA || {};
               <div class="summary-row"><span>GST (${st.taxRate}%)</span><span>${money(totals.tax)}</span></div>
               <div class="summary-row"><span>Shipping</span><span>${totals.shipping ? money(totals.shipping) : "Included"}</span></div>
               <div class="summary-row total"><span>Total</span><span>${money(totals.total)}</span></div>
-              <button class="btn btn-block" type="submit" style="margin-top:14px">Confirm order</button>
+              <button class="btn btn-block" type="submit" id="checkout-submit" style="margin-top:14px">${payLabel}</button>
               <div class="hint" style="margin-top:10px">Company name is mandatory on quotations, invoices and design approval files.</div>
             </aside>
           </form>
@@ -463,6 +466,13 @@ window.JA = window.JA || {};
         const form = root.querySelector("#checkout-form");
         const pin = form.querySelector("[name=pin]");
         const status = root.querySelector("#pin-status");
+        const submitBtn = root.querySelector("#checkout-submit");
+        const updateSubmit = () => {
+          const pm = form.querySelector("[name=paymode]:checked");
+          if (submitBtn) submitBtn.textContent = pm && pm.value === "quote" ? "Request quote" : payLabel;
+        };
+        form.querySelectorAll("[name=paymode]").forEach(r => r.addEventListener("change", updateSubmit));
+        updateSubmit();
         root.querySelector("#check-pin").addEventListener("click", () => {
           if (JA.pinServiceable(pin.value)) { status.textContent = "✓ Serviceable — delivery available."; status.style.color = "#2f6b45"; }
           else { status.textContent = "✕ Not serviceable yet — try another PIN."; status.style.color = "#a33a35"; }
@@ -503,7 +513,9 @@ window.JA = window.JA || {};
             })),
             subtotal: t.subtotal, tax: t.tax, shipping: t.shipping, total: t.total,
             mode, paymentStatus: "Pending", status: mode === "quote" ? "Order Received" : "Awaiting Payment",
-            paymentMethod: mode === "pay" ? "UPI / Card / Net banking" : "Quote",
+            paymentMethod: mode === "pay" ? "Razorpay Secure Checkout" : "Quote",
+            paymentGateway: mode === "pay" ? "Razorpay" : "Quote",
+            paymentId: null, amountPaid: 0, amountRefunded: 0, paymentLookupKey: null, paymentProviderOrderId: null,
             dueNow, advanceApplies,
             createdAt: JA.today(), stockDeducted: false,
             timeline: [{ at: JA.today(), text: "Order created" }]
@@ -528,62 +540,12 @@ window.JA = window.JA || {};
     };
   };
 
-  /* ---------------- Mock gateway ---------------- */
+  /* ---------------- Secure gateway ---------------- */
+  /* Razorpay Standard Checkout lives in payments.js. This wrapper keeps existing call sites working.
+     The browser never marks an order paid — only a server-verified, captured payment does. */
   JA.startPayment = function (order, done) {
-    const amount = order.dueNow || order.total;
-    JA.openModal("Secure payment · Sandbox", `
-      <div class="stack">
-        <div class="between"><span class="muted small">Amount due now</span><strong style="font-family:var(--serif);font-size:1.4rem">${money(amount)}</strong></div>
-        <div class="notice">Sandbox mode — no real money moves and no card data is stored. Live payments need Razorpay/Cashfree server keys and a signed webhook.</div>
-        <div class="segmented" id="pay-tabs">
-          <button type="button" class="active" data-pay="upi">UPI</button>
-          <button type="button" data-pay="card">Card</button>
-          <button type="button" data-pay="nb">Net banking</button>
-        </div>
-        <div id="pay-fields" class="stack"></div>
-        <button class="btn btn-block" id="do-pay">Pay ${money(amount)}</button>
-        <div class="hint">Payment status updates to ${order.advanceApplies ? "Partially Paid (advance)" : "Paid"} on success.</div>
-      </div>`, {
-      onMount(body) {
-        const fields = body.querySelector("#pay-fields");
-        const draw = (kind) => {
-          fields.innerHTML = kind === "upi"
-            ? `<div class="field"><label>UPI ID</label><input class="input" placeholder="company@bank" value="demo@upi" /></div>`
-            : kind === "card"
-              ? `<div class="form-grid"><div class="field"><label>Card number</label><input class="input" placeholder="4111 1111 1111 1111" value="4111111111111111" /></div><div class="field"><label>Expiry / CVV</label><input class="input" placeholder="12/30 · 123" value="12/30 123" /></div></div><div class="hint">Demo only — not stored.</div>`
-              : `<div class="bank-transfer">
-                  <div class="label">Bank transfer details</div>
-                  <div class="bank-grid">
-                    <span>Bank Name</span><strong>${esc(JA.state.settings.bank.bankName)}</strong>
-                    <span>Account Number</span><strong>${esc(JA.state.settings.bank.accountNumber)}</strong>
-                    <span>IFSC Code</span><strong>${esc(JA.state.settings.bank.ifsc)}</strong>
-                    <span>Account Holder’s Name</span><strong>${esc(JA.state.settings.bank.holder)}</strong>
-                  </div>
-                </div>`;
-        };
-        draw("upi");
-        body.querySelectorAll("[data-pay]").forEach(b => b.addEventListener("click", () => {
-          body.querySelectorAll("[data-pay]").forEach(x => x.classList.remove("active"));
-          b.classList.add("active");
-          draw(b.dataset.pay);
-        }));
-        body.querySelector("#do-pay").addEventListener("click", () => {
-          const btn = body.querySelector("#do-pay");
-          btn.disabled = true;
-          btn.textContent = "Processing…";
-          setTimeout(() => {
-            order.paymentStatus = order.advanceApplies ? "Partially Paid" : "Paid";
-            order.status = "Confirmed";
-            order.timeline.push({ at: JA.today(), text: order.advanceApplies ? "Advance payment received (sandbox)" : "Payment received (sandbox)" });
-            JA.save();
-            JA.closeModal();
-            JA.toast(order.advanceApplies ? "Advance received. Balance due before dispatch." : "Payment successful.");
-            if (done) done();
-            else JA.render();
-          }, 1100);
-        });
-      }
-    });
+    if (JA.payments && typeof JA.payments.startPayment === "function") return JA.payments.startPayment(order, done);
+    JA.toast("Online payments are unavailable right now. Your order is saved as Awaiting Payment.", true);
   };
 
   /* ---------------- Orders ---------------- */
@@ -624,6 +586,16 @@ window.JA = window.JA || {};
         </tr>`;
     }).join("");
 
+    const isPayOrder = o.mode !== "quote";
+    const paidAmount = Number(o.amountPaid) || 0;
+    const refundedAmount = Number(o.amountRefunded) || 0;
+    const balanceDue = Math.max(0, (Number(o.total) || 0) - paidAmount);
+    const canPay = isPayOrder && ["Pending", "Partially Paid", "Failed"].includes(o.paymentStatus) && !["Cancelled", "Shipped", "Delivered"].includes(o.status);
+    const payBtnLabel = o.paymentStatus === "Partially Paid"
+      ? "Pay balance" + (balanceDue > 0 ? " · " + money(balanceDue) : "")
+      : (o.paymentStatus === "Pending" ? "Pay now" : "Retry payment");
+    const advanceDueNow = o.advanceApplies && o.paymentStatus === "Pending" && Number(o.dueNow) > 0 && Number(o.dueNow) < Number(o.total);
+
     return {
       html: `
         <section class="section"><div class="container">
@@ -653,17 +625,41 @@ window.JA = window.JA || {};
                 <div class="summary-row"><span>GST</span><span>${money(o.tax)}</span></div>
                 <div class="summary-row"><span>Shipping</span><span>${o.shipping ? money(o.shipping) : "Included"}</span></div>
                 <div class="summary-row total"><span>Total</span><span>${money(o.total)}</span></div>
-                ${o.advanceApplies ? `<div class="summary-row small muted"><span>Advance due</span><span>${money(o.dueNow)}</span></div>` : ""}
+                ${advanceDueNow ? `<div class="summary-row small muted"><span>Advance due now</span><span>${money(o.dueNow)}</span></div>` : ""}
+                ${paidAmount > 0 ? `<div class="summary-row small"><span>Verified paid</span><span>${money(paidAmount)}</span></div>` : ""}
+                ${refundedAmount > 0 ? `<div class="summary-row small muted"><span>Refunded</span><span>${money(refundedAmount)}</span></div>` : ""}
+                ${o.paymentStatus === "Partially Paid" && balanceDue > 0 ? `<div class="summary-row total"><span>Balance due</span><span>${money(balanceDue)}</span></div>` : ""}
               </div>
+              ${isPayOrder ? `<div class="panel">
+                <div class="panel-head"><h2>Payment</h2>${JA.badge(o.paymentStatus)}</div>
+                <div class="summary-row"><span>Order total</span><span>${money(o.total)}</span></div>
+                ${paidAmount > 0 ? `<div class="summary-row"><span>Verified paid</span><span>${money(paidAmount)}</span></div>` : ""}
+                ${refundedAmount > 0 ? `<div class="summary-row"><span>Refunded</span><span>${money(refundedAmount)}</span></div>` : ""}
+                ${balanceDue > 0 && paidAmount > 0 ? `<div class="summary-row total"><span>Balance due</span><span>${money(balanceDue)}</span></div>` : ""}
+                ${o.paymentId ? `<div class="pay-ref"><span>Payment ID</span><code>${esc(o.paymentId)}</code></div>` : ""}
+                ${o.paymentMethod ? `<div class="small muted" style="margin-top:6px">Method: ${esc(o.paymentMethod)}${o.paymentGateway ? " · " + esc(o.paymentGateway) : ""}</div>` : ""}
+                ${o.paymentStatus === "Pending" ? `<div class="hint" style="margin-top:8px">No verified payment yet. Complete payment to confirm this order.</div>` : ""}
+                ${o.paymentStatus === "Partially Paid" ? `<div class="hint" style="margin-top:8px">Advance received. Pay the balance before dispatch.</div>` : ""}
+                ${o.paymentStatus === "Paid" ? `<div class="hint" style="margin-top:8px">Payment captured and verified by the payment server.</div>` : ""}
+              </div>` : ""}
               <div class="panel">
                 <button class="btn btn-block" id="repeat-btn">Repeat order</button>
-                ${o.paymentStatus !== "Paid" && o.mode === "order" ? `<button class="btn btn-ghost btn-block" id="retry-pay" style="margin-top:8px">${o.paymentStatus === "Partially Paid" ? "Pay balance" : "Retry payment"}</button>` : ""}
+                ${canPay ? `<button class="btn btn-ghost btn-block" id="retry-pay" style="margin-top:8px">${payBtnLabel}</button>` : ""}
                 ${!o.stockDeducted && !["Shipped", "Delivered", "Cancelled"].includes(o.status) ? `<button class="btn btn-ghost btn-block" id="cancel-btn" style="margin-top:8px">Cancel order</button>` : ""}
               </div>
             </aside>
           </div>
         </div></section>`,
       mount(root) {
+        /* Reconcile with the payment server (webhooks may have confirmed or refunded after the last local save). */
+        if (isPayOrder && o.paymentLookupKey && JA.payments && typeof JA.payments.syncOrder === "function") {
+          JA.payments.syncOrder(o).then(r => {
+            if (r && r.changed) {
+              JA.toast(r.refundChanged ? "Refund updated from the payment server." : "Payment status updated from the payment server.");
+              JA.render();
+            }
+          }).catch(() => { /* offline or backend not available — local verified state remains */ });
+        }
         const inv = () => {
           const s = JA.state.settings.seller;
           const rows = o.items.flatMap(it => Object.entries(it.sizes).map(([size, n]) =>
@@ -684,6 +680,7 @@ window.JA = window.JA || {};
             `Shipping: ${o.shipping ? money(o.shipping) : "Included"}`,
             `Total: ${money(o.total)}`,
             `Payment status: ${o.paymentStatus}`,
+            o.paymentId ? `Payment ID: ${o.paymentId}` : "",
             `## Seller`,
             `${s.legalName}`,
             `GSTIN ${s.gstin}`,
@@ -704,11 +701,16 @@ window.JA = window.JA || {};
         if (pb) pb.addEventListener("click", () => JA.startPayment(o, () => JA.render()));
         const cb = root.querySelector("#cancel-btn");
         if (cb) cb.addEventListener("click", () => {
-          if (!confirm("Cancel this order? Reserved stock will be released.")) return;
+          const hasVerifiedPayment = paidAmount > 0 || ["Paid", "Partially Paid"].includes(o.paymentStatus);
+          const msg = hasVerifiedPayment
+            ? "This order has a verified payment. Cancelling only stops fulfilment — any refund must be processed by the admin from Payment Management. Cancel this order?"
+            : "Cancel this order? Reserved stock will be released.";
+          if (!confirm(msg)) return;
           o.status = "Cancelled";
           o.timeline.push({ at: JA.today(), text: "Cancelled by " + (JA.user() ? JA.user().name : "user") });
           JA.save();
-          JA.toast("Order cancelled.");
+          if (JA.payments && typeof JA.payments.cancelOrder === "function") JA.payments.cancelOrder(o.id);
+          JA.toast(hasVerifiedPayment ? "Order cancelled. Contact the admin if a refund is due." : "Order cancelled.");
           JA.render();
         });
       }

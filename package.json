@@ -1,0 +1,15 @@
+{
+  "name": "john-axen-apparel",
+  "version": "1.1.0",
+  "private": true,
+  "description": "JOHN AXEN Apparel — storefront, catalogue admin and Razorpay payment backend (zero dependencies)",
+  "scripts": {
+    "start": "node server/server.js",
+    "test:payments": "node server/test/payments.test.js",
+    "test:e2e": "node server/test/e2e/payments-ui-test.js",
+    "test:mobile": "node server/test/e2e/pay-mobile-check.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}

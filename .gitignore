@@ -12,3 +12,10 @@ output/*backup*
 private-backups/
 database-dumps/
 uploads-private/
+
+# Local payment database / server logs
+server/data/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+
