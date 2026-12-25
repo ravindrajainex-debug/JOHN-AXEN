@@ -56,6 +56,17 @@ window.JA = window.JA || {};
       </article>`;
   }
 
+  function categoryStripHtml() {
+    const rows = JA.categoryTreeWithDepth().filter(row => JA.isCategoryActive(row) && JA.categoryImage(row));
+    if (!rows.length) return "";
+    return `<div class="cat-strip" aria-label="Shop by category">
+      ${rows.map(row => `<a class="cat-card" href="#/store?cat=${encodeURIComponent(row.name)}">
+        <span class="cat-card-media"><img src="${JA.categoryImage(row)}" alt="${esc(row.name)}" loading="lazy" /></span>
+        <span class="cat-card-body">${esc(row.name)}</span>
+      </a>`).join("")}
+    </div>`;
+  }
+
   /* ---------------- Store ---------------- */
   JA.views = JA.views || {};
 
@@ -68,7 +79,8 @@ window.JA = window.JA || {};
     const max = Number(q.get("max") || 0);
     const inStock = q.get("stock") === "1";
 
-    let list = JA.state.products.filter(p => p.status === "active");
+    const visibleProducts = JA.state.products.filter(p => JA.productVisible ? JA.productVisible(p) : p.status === "active");
+    let list = visibleProducts.slice();
     if (cat) list = list.filter(p => p.category === cat);
     if (segment) list = list.filter(p => (p.segments || []).includes(segment));
     if (search) list = list.filter(p => (p.name + " " + p.code + " " + p.category).toLowerCase().includes(search));
@@ -77,12 +89,13 @@ window.JA = window.JA || {};
     if (max) list = list.filter(p => p.price <= max);
     if (inStock) list = list.filter(p => p.colors.some(c => JA.totalAvailable(p, c.name) > 0));
 
-    const allColours = [...new Set(JA.state.products.flatMap(p => p.colors.map(c => c.name)))];
-    const allSizes = [...new Set(JA.state.products.flatMap(p => p.sizes))];
+    const allColours = [...new Set(visibleProducts.flatMap(p => p.colors.map(c => c.name)))];
+    const allSizes = [...new Set(visibleProducts.flatMap(p => p.sizes))];
 
     const html = `
       <section class="section">
         <div class="container">
+          ${categoryStripHtml()}
           <div class="page-head">
             <div>
               <div class="eyebrow">${segment ? esc(JA.segmentName(segment)) : cat ? esc(cat) : "The collection"}</div>
@@ -150,9 +163,20 @@ window.JA = window.JA || {};
   JA.views.product = function (q, id) {
     const p = JA.product(id);
     if (!p) return { html: `<section class="section"><div class="container"><div class="empty-state"><h3>Product not found</h3><a class="btn" href="#/store">Back to shop</a></div></div></section>` };
+    if (JA.productVisible && !JA.productVisible(p)) return { html: `<section class="section"><div class="container"><div class="empty-state"><h3>Product unavailable</h3><p>This style is not currently available in the shop.</p><a class="btn" href="#/store">Back to shop</a></div></div></section>` };
     const colour = q.get("colour") || (p.colors[0] && p.colors[0].name);
     const sizes = p.sizes;
     const isCap = p.category === "Caps";
+    const mainImg = JA.productImage(p, colour);
+    const gallery = JA.imageStore && typeof JA.imageStore.getGallery === "function" ? JA.imageStore.getGallery(p.id) : [];
+    const galleryHtml = gallery.length ? `<div class="pd-gallery" aria-label="Product images">
+      <button type="button" class="pd-thumb active" data-gallery-src="${esc(mainImg)}" data-gallery-photo="${JA.isProductPhoto(mainImg) ? "1" : "0"}" title="Main product image">
+        <img src="${mainImg}" alt="${esc(p.name)}" />
+      </button>
+      ${gallery.map((g, i) => `<button type="button" class="pd-thumb" data-gallery-src="${esc(g.url)}" data-gallery-photo="1" title="${esc(g.name || ("Product image " + (i + 2)))}">
+        <img src="${g.url}" alt="${esc(p.name)} image ${i + 2}" loading="lazy" />
+      </button>`).join("")}
+    </div>` : "";
 
     const html = `
       <section class="section">
@@ -160,7 +184,8 @@ window.JA = window.JA || {};
           <div class="small muted" style="margin-bottom:14px"><a href="#/store">Shop</a> / <a href="#/store?cat=${encodeURIComponent(p.category)}">${esc(p.category)}</a> / ${esc(p.name)}</div>
           <div class="product-layout">
             <div class="pd-media">
-              <img id="pd-image" class="${JA.isProductPhoto(JA.productImage(p, colour)) ? "is-photo" : ""}" src="${JA.productImage(p, colour)}" alt="${esc(p.name)}" />
+              <img id="pd-image" class="${JA.isProductPhoto(mainImg) ? "is-photo" : ""}" src="${mainImg}" alt="${esc(p.name)}" />
+              ${galleryHtml}
               <div class="panel" style="border:0;border-top:1px solid var(--line);border-radius:0;padding:14px 16px">
                 <div class="small muted">Approval-ready mockups, size-wise stock and private artwork storage — all in one order.</div>
               </div>
@@ -281,6 +306,14 @@ window.JA = window.JA || {};
 
         const orderNow = q.get("order") === "1";
         if (orderNow && addBtn) addBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+
+        root.querySelectorAll("[data-gallery-src]").forEach(btn => btn.addEventListener("click", () => {
+          const main = root.querySelector("#pd-image");
+          if (!main) return;
+          main.src = btn.dataset.gallerySrc;
+          main.classList.toggle("is-photo", btn.dataset.galleryPhoto === "1");
+          root.querySelectorAll("[data-gallery-src]").forEach(x => x.classList.toggle("active", x === btn));
+        }));
         refresh();
       }
     };

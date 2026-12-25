@@ -73,11 +73,15 @@
       JA.render();
       if (!localStorage.getItem("johnaxen.apparel.v1")) JA.toast("Demo data loaded — orders and stock stay in this browser.");
     };
+    const starts = [];
     if (JA.imageStore && typeof JA.imageStore.init === "function") {
-      JA.imageStore.init().then(start).catch(start);
-    } else {
-      start();
+      starts.push(JA.imageStore.init().catch(start));
     }
+    if (JA.categoryImageStore && typeof JA.categoryImageStore.init === "function") {
+      starts.push(JA.categoryImageStore.init().catch(start));
+    }
+    if (!starts.length) start();
+    else Promise.all(starts).then(start).catch(start);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);

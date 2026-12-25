@@ -41,6 +41,8 @@ window.JA = window.JA || {};
   function freshState() {
     return {
       users: clone(JA.seedUsers),
+      categories: JA.seedCategories ? JA.seedCategories() : [],
+      catalogueV2: true,
       products: clone(JA.seedProducts),
       vendors: clone(JA.seedVendors),
       settings: clone(JA.defaultSettings),
@@ -63,13 +65,19 @@ window.JA = window.JA || {};
   }
 
   let loaded = null;
+  let catalogueDirty = false;
   try { loaded = JSON.parse(localStorage.getItem(SKEY)); } catch (e) { loaded = null; }
 
   if (!loaded || !loaded.products || !loaded.products.length) {
     loaded = freshState();
   } else {
+    const hadCategories = Array.isArray(loaded.categories) && loaded.categories.length > 0;
+    const hadCatalogueV2 = !!loaded.catalogueV2;
     const base = freshState();
     Object.keys(base).forEach(k => { if (loaded[k] === undefined) loaded[k] = base[k]; });
+    if (JA.ensureCatalogState) {
+      if (JA.ensureCatalogState(loaded) || !hadCategories) catalogueDirty = true;
+    }
     loaded.settings = Object.assign({}, base.settings, loaded.settings);
     loaded.settings.seller = Object.assign({}, base.settings.seller, loaded.settings.seller || {});
     loaded.settings.advance = Object.assign({}, base.settings.advance, loaded.settings.advance || {});
@@ -95,26 +103,35 @@ window.JA = window.JA || {};
       if (typeof u.delivery === "string") u.delivery = u.delivery.replace(/John Axen Apparel/g, JA.brand.company);
     });
 
-    /* Catalogue migration — new colour palette, segments and Windcheater range. */
+    /* Catalogue migration — one-time legacy colour palette, segments and Windcheater range.
+       After catalogueV2 is marked, admin colour/size edits are never reset on reload. */
     const seedById = {};
     (JA.seedProducts || []).forEach(sp => { seedById[sp.id] = sp; });
     const COLOUR_ALIAS = { "Navy": "Navy Blue", "Sky": "Sky Blue" };
-    (loaded.products || []).forEach(p => {
-      const want = JA.coloursFor[p.category];
-      const segs = JA.segmentsFor[p.category];
-      if (segs) p.segments = segs.slice();
-      if (!want) return;
-      const same = p.colors.length === want.length && p.colors.every((c, i) => c.name === want[i].name);
-      if (same) return;
-      const fresh = JA.seedStock(want, p.sizes, 70);
-      const old = p.stock || {};
-      const stock = {};
-      want.forEach(c => { stock[c.name] = old[c.name] || fresh[c.name]; });
-      p.colors = clone(want);
-      p.stock = stock;
-    });
+    if (!hadCatalogueV2) {
+      (loaded.products || []).forEach(p => {
+        if (p.deletedAt) return;
+        const want = JA.coloursFor[p.category];
+        const segs = JA.segmentsFor[p.category];
+        if (segs) p.segments = segs.slice();
+        if (!want) return;
+        const same = p.colors.length === want.length && p.colors.every((c, i) => c.name === want[i].name);
+        if (same) return;
+        const fresh = JA.seedStock(want, p.sizes, 70);
+        const old = p.stock || {};
+        const stock = {};
+        want.forEach(c => { stock[c.name] = old[c.name] || fresh[c.name]; });
+        p.colors = clone(want);
+        p.stock = stock;
+      });
+      loaded.catalogueV2 = true;
+      catalogueDirty = true;
+    }
     Object.keys(seedById).forEach(id => {
-      if (!(loaded.products || []).some(p => p.id === id)) loaded.products.push(clone(seedById[id]));
+      if (!(loaded.products || []).some(p => p.id === id)) {
+        loaded.products.push(clone(seedById[id]));
+        catalogueDirty = true;
+      }
     });
     (loaded.cart || []).forEach(it => {
       if (it.colour && COLOUR_ALIAS[it.colour]) it.colour = COLOUR_ALIAS[it.colour];
@@ -127,8 +144,9 @@ window.JA = window.JA || {};
   JA.state = loaded;
   JA.save = () => {
     try { localStorage.setItem(SKEY, JSON.stringify(JA.state)); }
-    catch (e) { JA.toast("Storage is full — remove an old design or order.", true); }
+    catch (e) { if (typeof JA.toast === "function") JA.toast("Storage is full — remove an old design or order.", true); }
   };
+  if (catalogueDirty) JA.save();
   JA.resetDemo = () => {
     JA.state = freshState();
     JA.save();
@@ -160,7 +178,7 @@ window.JA = window.JA || {};
     const u = JA.user();
     if (!u) return false;
     const map = {
-      platform_admin: ["admin", "products", "inventory", "orders", "vendors", "settings"],
+      platform_admin: ["admin", "catalog", "products", "inventory", "orders", "vendors", "settings"],
       inventory: ["admin", "products", "inventory", "vendors"],
       sales: ["admin", "orders", "vendors"],
       customer: [],
@@ -239,7 +257,7 @@ window.JA = window.JA || {};
   };
 
   /* ---------------- Cart ---------------- */
-  JA.cartCount = () => JA.state.cart.reduce((n, it) =>
+  JA.cartCount = () => JA.cartLines().reduce((n, it) =>
     n + Object.values(it.sizes || {}).reduce((a, q) => a + (Number(q) || 0), 0), 0);
 
   JA.product = (id) => JA.state.products.find(p => p.id === id);
@@ -252,7 +270,7 @@ window.JA = window.JA || {};
     if (!p || !String(p.name || "").trim()) issues.push("Product name is required.");
     if (!p || !String(p.code || "").trim()) issues.push("SKU / product code is required.");
     if (p && JA.state.products.some(x => x !== p && String(x.code).toLowerCase() === String(p.code).toLowerCase())) issues.push("SKU already exists.");
-    if (!p || !JA.categories.includes(p.category)) issues.push("Choose a valid category.");
+    if (!p || (JA.categoryExists ? !JA.categoryExists(p.category, p.categoryId) : !JA.categories.includes(p.category))) issues.push("Choose a valid category.");
     if (!p || (!p.quoteOnly && (!Number.isFinite(Number(p.price)) || Number(p.price) <= 0))) issues.push("Price must be greater than zero, or mark quote-only.");
     if (p && (!Array.isArray(p.colors) || !p.colors.length)) issues.push("At least one colour is required.");
     if (p && (!Array.isArray(p.sizes) || !p.sizes.length)) issues.push("At least one size is required.");
@@ -270,7 +288,7 @@ window.JA = window.JA || {};
 
   JA.marketingEligible = (p) => {
     const v = JA.validateProduct(p);
-    return !!(p && p.status === "active" && v.ok && !JA.state.marketing.excluded.includes(p.id) &&
+    return !!(p && (!JA.productVisible || JA.productVisible(p)) && p.status === "active" && v.ok && !JA.state.marketing.excluded.includes(p.id) &&
       p.colors.some(c => JA.totalAvailable(p, c.name) > 0));
   };
 
@@ -323,7 +341,7 @@ window.JA = window.JA || {};
 
   JA.cartLines = () => JA.state.cart.map(it => {
     const p = JA.product(it.productId);
-    if (!p) return null;
+    if (!p || (JA.productVisible && !JA.productVisible(p))) return null;
     const qty = Object.values(it.sizes || {}).reduce((a, q) => a + (Number(q) || 0), 0);
     return { ...it, product: p, qty, lineTotal: (p.price || 0) * qty, img: JA.productImage(p, it.colour) };
   }).filter(Boolean);

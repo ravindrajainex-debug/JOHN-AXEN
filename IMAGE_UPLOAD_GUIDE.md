@@ -19,22 +19,34 @@ required for ordinary product photography or banners.
 
 The current demo uses generated garment mockups in `src/data.js` plus demo photos in
 `src/assets/products/demo/`, with one distinct default image per product. Admin can
-manage product records, colours, prices, stock, and categories **and** manage one
-product image per product from **Products (Product Management)**:
+manage categories and products from **Manage Categories** and **Manage Products**,
+including images:
 
-- **Add / Upload Image** — choose a JPG, JPEG, PNG or WEBP file (up to 12 MB).
-- Preview the image in a modal before saving; confirm with **Save Image**.
-- **Change / Replace Image** — pick a new file and confirm with **Replace Image**.
-- **Remove Image** — shows a confirmation step; removing restores the default image.
+- **Manage Categories**: add/edit a category, add subcategories, set display order,
+  activate/deactivate or delete an empty category. **Upload Category Image** /
+  **Change Category Image** previews a JPG, JPEG, PNG or WEBP file (up to 12 MB)
+  before saving; **Remove Image** asks for confirmation. Category images appear on
+  the customer shop category strip while the category is active.
+- **Manage Products**: **Add / Upload Image** chooses a JPG, JPEG, PNG or WEBP file
+  (up to 12 MB), previewed in a modal before saving; **Change / Replace Image**
+  replaces the main image; **Remove Image** confirms first and restores the default
+  image. **Upload Product Images** accepts multiple files; if no uploaded main image
+  exists the first file becomes the main image and the rest are added to the
+  gallery, otherwise all selected files are added to the gallery. Gallery images
+  show as thumbnails on the product page and can be removed one at a time from the
+  product card.
 
-Demo storage: image blobs are kept in browser IndexedDB (`johnaxen-apparel-images`),
-one record per product id, so large files are not written into product records or
-`localStorage`. They persist across reload, logout and login on the same browser.
-The storefront, product page, customiser, cart and inventory read the same
-`JA.productImage()` function, so a saved image updates everywhere for that product.
-Only the `platform_admin` (Owner) role can add, replace or remove images; the
-inventory and sales roles keep product/stock access but see image controls as
-read-only, and customers cannot open the dashboard.
+Demo storage: image blobs are kept in browser IndexedDB
+(`johnaxen-apparel-images`: `images` store for each product's main image, `gallery`
+store for additional images) and category images use a separate IndexedDB
+(`johnaxen-apparel-category-images`), so large files are never written into product
+records or `localStorage`. They persist across reload, logout and login on the same
+browser. The storefront, product page, customiser, cart and inventory read the same
+`JA.productImage()` function, so a saved main image updates everywhere for that
+product; gallery images display on the product detail page.
+Only the `platform_admin` (Owner) role can manage categories, products or images;
+the inventory manager keeps stock management and sees view-only product/category
+lists, and customers cannot open the dashboard.
 
 Production limitation: this static demo has no backend. IndexedDB storage and the
 client-side role check are not a substitute for server-side authentication and

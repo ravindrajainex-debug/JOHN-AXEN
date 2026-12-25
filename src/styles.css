@@ -745,6 +745,81 @@ table.data tr:hover td { background: #fcfaf5; }
   .icon-btn .label-hide { display: none; }
 }
 
+/* ---------- Dynamic catalogue + product gallery (additive) ---------- */
+.cat-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.cat-card {
+  display: flex; flex-direction: column; background: var(--white);
+  border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+  transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
+}
+.cat-card:hover { transform: translateY(-3px); box-shadow: var(--shadow-sm); border-color: rgba(198, 161, 91, 0.5); }
+.cat-card-media { display: block; aspect-ratio: 16 / 9; background: #fbf9f4; overflow: hidden; }
+.cat-card-media img { width: 100%; height: 100%; object-fit: cover; }
+.cat-card-body { padding: 10px 12px; text-align: center; font-family: var(--serif); font-size: 1rem; font-weight: 600; }
+
+.pd-gallery {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px;
+  padding: 10px 12px; border-top: 1px solid var(--line); background: #fbf9f4;
+}
+.pd-thumb {
+  appearance: none; padding: 0; border: 2px solid transparent; border-radius: 9px;
+  overflow: hidden; background: #fff; aspect-ratio: 1 / 1; cursor: pointer;
+}
+.pd-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.pd-thumb.active { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(198, 161, 91, 0.16); }
+
+.cat-admin-card.is-inactive { background: #fbf9f4; }
+.cat-depth-label {
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.14em;
+  color: var(--gold-3); font-weight: 700; margin-bottom: 3px;
+}
+.cat-placeholder {
+  display: grid; place-items: center; width: 100%; height: 100%;
+  font-family: var(--serif); font-size: 1.6rem; font-weight: 600;
+  color: var(--gold-3); letter-spacing: 0.04em; background: #fbf9f4;
+}
+.pm-danger-btn { color: var(--bad); border-color: rgba(163, 58, 53, 0.35); }
+.pm-danger-btn:hover { border-color: var(--bad); background: rgba(163, 58, 53, 0.06); color: var(--bad); }
+.pm-card.is-removed { background: #fbf9f4; border-style: dashed; }
+.pm-card.is-removed .pm-thumb { opacity: 0.72; }
+
+.pm-gallery { display: grid; gap: 5px; }
+.pm-gallery-row { display: flex; flex-wrap: wrap; gap: 9px; padding-top: 2px; }
+.pm-gallery-item {
+  position: relative; width: 54px; height: 54px; border: 1px solid var(--line);
+  border-radius: 8px; background: #fff;
+}
+.pm-gallery-item img { width: 100%; height: 100%; object-fit: cover; border-radius: 7px; }
+.pm-gallery-remove {
+  position: absolute; top: -7px; right: -7px; width: 20px; height: 20px; padding: 0;
+  border-radius: 50%; border: 1px solid rgba(163, 58, 53, 0.5); background: #fff;
+  color: var(--bad); font-size: 13px; line-height: 1; display: grid; place-items: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+.pm-gallery-remove:hover { background: var(--bad); color: #fff; }
+
+.multi-preview {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 10px;
+  align-content: start; max-height: 420px; overflow: auto; padding: 2px;
+}
+.multi-preview-item {
+  position: relative; aspect-ratio: 1 / 1; border: 1px solid var(--line);
+  border-radius: 10px; background: #fff; overflow: hidden; display: grid; place-items: center;
+}
+.multi-preview-item img { width: 100%; height: 100%; object-fit: cover; }
+.multi-preview-item .pm-img-badge { left: 5px; bottom: 5px; }
+.multi-file-list {
+  margin: 0 0 12px; padding-left: 18px; font-size: 11.5px; color: var(--muted);
+  max-height: 140px; overflow: auto;
+}
+.multi-file-list li { margin-bottom: 3px; overflow-wrap: anywhere; }
+
+@media (max-width: 720px) {
+  .cat-strip { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+  .cat-admin-card { margin-left: 0 !important; }
+  .multi-preview { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
+}
+
 /* Print (invoice / approval fallback) */
 @media print {
   .site-head, .site-nav, .site-foot, .no-print, .toast { display: none !important; }

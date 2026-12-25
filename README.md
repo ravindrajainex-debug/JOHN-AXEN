@@ -43,7 +43,11 @@ Email verification is simulated with code `123456`.
 ## What works
 
 **Storefront**
-- 8 categories, 16 styles, search and filters (audience, category, colour, size, price, stock)
+- Dynamic categories and styles managed in Admin (8 categories / 16 styles seeded);
+  active categories appear automatically in navigation, filters and footer, and
+  uploaded category images appear as a Shop-by-category strip on the shop page
+- Search and filters (audience, category, colour, size, price, stock); deactivated or
+  removed products and categories stay hidden from customers
 - Colour swatches with per-colour product imagery and live stock
 - Product page with size-wise available stock and multi-size quantity entry
 - MOQ and lead-time checks; add to cart, order now, request quote
@@ -74,14 +78,27 @@ Email verification is simulated with code `123456`.
 
 **Admin dashboard** (`/admin`)
 - Overview KPIs, recent orders, low-stock alerts
-- Products (Product Management): each product is shown as a card with its image on
-  the left and style details, colours, sizes and stock facts on the right. Create,
-  edit, archive products; Admin/Owner can add, replace or remove a product image
-  (JPG, JPEG, PNG, WEBP up to 12 MB) with preview and remove confirmation. Images
-  are stored as blobs in browser IndexedDB (`johnaxen-apparel-images`), keyed per
-  product, and appear across the storefront, product page, customiser, inventory
-  and admin. Only `platform_admin` accounts can change images; other staff see a
-  read-only note and customers cannot open the dashboard.
+- **Manage Categories** (Admin/Owner): add, edit name/display order/parent, add
+  subcategories, activate/deactivate, delete (only when no products or
+  subcategories remain - otherwise deactivate or move links first), and
+  upload/change/remove a category image with preview. Renaming a category updates
+  linked products and logs product history.
+- **Manage Products** (Product Management): each product is shown as a card with its
+  image on the left and style details, colours, sizes and stock facts on the right.
+  Admin/Owner can add, edit, assign/change category, add colours/sizes, activate,
+  deactivate and remove products (soft archive, restorable from **Show Removed**,
+  preserving stock, orders, images and product history). Add / Upload Image,
+  Change / Replace Image and Remove Image (JPG, JPEG, PNG, WEBP up to 12 MB) with
+  preview and remove confirmation; **Upload Product Images** supports multiple
+  files - if no uploaded main image exists the first file becomes the main image and
+  the rest join the product gallery, otherwise all files join the gallery. Gallery
+  images can be removed individually and appear as thumbnails on the product page.
+  Images are stored as blobs in browser IndexedDB (`johnaxen-apparel-images`, plus a
+  separate `johnaxen-apparel-category-images` database for category images) and
+  appear across the storefront, product page, customiser, inventory and admin. Only
+  `platform_admin` accounts can manage the catalogue or images; inventory managers
+  see view-only product/category lists and keep stock management; customers cannot
+  open the dashboard.
 - Inventory: on-hand / reserved / available by product, colour and size; CSV
   export and import; movement history with user and timestamp
 - Orders: payment and fulfilment status, dispatch with one-time stock deduction
@@ -104,7 +121,8 @@ John_Axen_App_06_12_2026/
     ├── index.html
     ├── styles.css
     ├── data.js             seed catalogue + garment SVG artwork
-    ├── images.js           per-product image store (IndexedDB blobs, in-memory URLs)
+    ├── images.js           per-product main image + gallery store (IndexedDB blobs)
+    ├── catalog.js          dynamic categories, safe archive helpers, category image store
     ├── core.js             state, auth, cart, stock, header
     ├── pdf.js              dependency-free PDF writer
     ├── shop.js             store, product, cart, checkout, orders, account
@@ -114,8 +132,10 @@ John_Axen_App_06_12_2026/
     └── mobile-preview.html phone-frame preview shell
 ```
 
-Data lives in `localStorage` under `johnaxen.apparel.v1`. Use **Sign out** or the
-browser console `JA.resetDemo()` to restore the seed data.
+Data lives in `localStorage` under `johnaxen.apparel.v1` (including the categories
+list). Use **Sign out** or the browser console `JA.resetDemo()` to restore the seed
+catalogue; image blobs live in IndexedDB (`johnaxen-apparel-images` and
+`johnaxen-apparel-category-images`).
 
 ## Production backlog (not in this demo)
 

@@ -13,11 +13,32 @@ window.JA = window.JA || {};
   };
   const hexFor = (n) => HEX[n] || "#9a9488";
 
-  function parseColours(str) {
+  function parseColours(str, existing) {
+    const existingByName = {};
+    (existing || []).forEach(c => { if (c && c.name) existingByName[String(c.name).toLowerCase()] = c.hex; });
     return String(str || "").split(",").map(s => s.trim()).filter(Boolean).map(name => {
-      if (name.includes(":")) { const [n, h] = name.split(":"); return { name: n.trim(), hex: (h || "").trim() || hexFor(n.trim()) }; }
-      return { name, hex: hexFor(name) };
+      if (name.includes(":")) {
+        const parts = name.split(":");
+        const n = parts[0].trim();
+        const h = parts.slice(1).join(":").trim();
+        return { name: n, hex: h || existingByName[n.toLowerCase()] || hexFor(n) };
+      }
+      return { name, hex: existingByName[name.toLowerCase()] || hexFor(name) };
     });
+  }
+
+  function parseSizes(str) {
+    const seen = {};
+    const out = [];
+    String(str || "").split(",").forEach(part => {
+      const s = part.trim();
+      if (!s) return;
+      const key = s.toLowerCase();
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push(s);
+    });
+    return out;
   }
 
   function guard() {
@@ -44,11 +65,12 @@ window.JA = window.JA || {};
     if (!guard()) return { html: `<section class="section"><div class="container"><div class="empty-state"><h3>Not authorised</h3><p>This dashboard is limited to authorised staff.</p><a class="btn" href="#/store">Back to shop</a></div></div></section>` };
 
     const tabs = [
-      ["overview", "Overview"], ["products", "Products"], ["inventory", "Inventory"],
+      ["overview", "Overview"], ["categories", "Manage Categories"], ["products", "Manage Products"], ["inventory", "Inventory"],
       ["orders", "Orders"], ["vendors", "Vendor POs"], ["ai", "AI Studio"], ["settings", "Settings"]
     ];
     const tabPermission = {
       overview: "admin",
+      categories: "catalog",
       products: "products",
       inventory: "inventory",
       orders: "orders",
@@ -61,7 +83,8 @@ window.JA = window.JA || {};
     const tab = allowed.some(([key]) => key === requestedTab) ? requestedTab : "overview";
 
     let body = "";
-    if (tab === "products") body = viewProducts();
+    if (tab === "categories") body = viewCategories();
+    else if (tab === "products") body = viewProducts(q);
     else if (tab === "inventory") body = viewInventory(q);
     else if (tab === "orders") body = viewOrders();
     else if (tab === "vendors") body = viewVendors();
@@ -88,7 +111,8 @@ window.JA = window.JA || {};
         root.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => { location.hash = "#/admin?tab=" + b.dataset.tab; }));
         const qp = root.querySelector("#quick-po");
         if (qp) qp.addEventListener("click", () => poModal(root));
-        if (tab === "products") mountProducts(root);
+        if (tab === "categories") mountCategories(root);
+        if (tab === "products") mountProducts(q, root);
         if (tab === "inventory") mountInventory(root);
         if (tab === "orders") mountOrders(root);
         if (tab === "vendors") mountVendors(root);
@@ -146,40 +170,383 @@ window.JA = window.JA || {};
     </table></div>`;
   }
 
+  /* ---------------- Manage Categories ---------------- */
+  function viewCategories() {
+    if (!JA.isFullAdmin()) {
+      return `<div class="empty-state"><h3>Not authorised</h3><p>Only Admin/Owner accounts can manage categories.</p></div>`;
+    }
+    const rows = JA.categoryTreeWithDepth();
+    return `
+      <div class="between pm-toolbar" style="margin-bottom:12px">
+        <div>
+          <p class="small muted" style="margin:0">${rows.length} categor${rows.length === 1 ? "y" : "ies"} · manage names, images, display order, status and subcategories</p>
+          <p class="tiny muted" style="margin:4px 0 0">Category images: JPG, JPEG, PNG, WEBP · max 12 MB · preview before saving · Admin/Owner only</p>
+        </div>
+        <button class="btn btn-sm" id="add-category">Add Category</button>
+      </div>
+      <input id="cm-image-input" class="pm-file-input" type="file"
+        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" tabindex="-1" aria-hidden="true" />
+      ${rows.length ? `<div class="pm-list">
+        ${rows.map(row => {
+          const img = JA.categoryImage(row);
+          const hasUploaded = !!(JA.categoryImageStore && JA.categoryImageStore.has(row.id));
+          const meta = hasUploaded ? JA.categoryImageStore.getMeta(row.id) : null;
+          const parent = row.parentId ? (JA.state.categories.find(c => c.id === row.parentId) || null) : null;
+          const info = JA.categoryReferenceInfo(row.id);
+          const effectivelyActive = JA.isCategoryActive(row);
+          const initials = String(row.name || "?").trim().split(/\s+/).map(w => w[0]).slice(0, 2).join("").toUpperCase();
+          return `
+          <article class="pm-card cat-admin-card ${row.status === "inactive" ? "is-inactive" : ""}" data-category-id="${esc(row.id)}" ${row.depth ? `style="margin-left:${Math.min(row.depth, 4) * 20}px"` : ""}>
+            <div class="pm-media">
+              <div class="pm-thumb cat-thumb">
+                ${img ? `<img src="${img}" alt="${esc(row.name)}" loading="lazy" />` : `<span class="cat-placeholder" aria-hidden="true">${esc(initials)}</span>`}
+                <span class="pm-img-badge ${hasUploaded ? "uploaded" : ""}">${hasUploaded ? "Custom image" : "No image"}</span>
+              </div>
+              ${hasUploaded && meta ? `<div class="pm-file-meta" title="${esc(meta.name)}">${esc(meta.name)}</div>` : ""}
+            </div>
+            <div class="pm-info">
+              <div class="pm-head">
+                <div>
+                  <div class="cat-depth-label">${row.depth ? `Subcategory · Level ${row.depth}` : "Top-level category"}</div>
+                  <h3 class="pm-name">${esc(row.name)}</h3>
+                  <div class="pm-sub">Display order ${row.order} · Parent: ${parent ? esc(parent.name) : "None"} · ${info.products.length} product${info.products.length === 1 ? "" : "s"} · ${info.children.length} subcategor${info.children.length === 1 ? "y" : "ies"}</div>
+                </div>
+                <span class="pm-status"><span class="badge ${row.status === "active" ? "ok" : "warn"}">${row.status === "active" ? "Active" : "Inactive"}</span></span>
+              </div>
+              <div class="pm-facts">
+                <span>Default sizes: <strong>${esc((row.sizes || []).join(", "))}</strong></span>
+                <span>${row.status !== "active" ? "Hidden from customers" : effectivelyActive ? "Visible on shop navigation" : "Hidden while a parent category is inactive"}</span>
+              </div>
+              <div class="pm-actions">
+                <div class="pm-img-actions">
+                  <button class="btn btn-ghost btn-sm" data-cat-edit="${esc(row.id)}">Edit Category</button>
+                  <button class="btn btn-ghost btn-sm" data-cat-sub="${esc(row.id)}">Add Subcategory</button>
+                  <button class="btn btn-ghost btn-sm pm-img-btn" data-cat-image="${esc(row.id)}">${hasUploaded ? "Change Category Image" : "Upload Category Image"}</button>
+                  ${hasUploaded ? `<button class="btn btn-ghost btn-sm pm-img-btn danger" data-cat-image-remove="${esc(row.id)}">Remove Image</button>` : ""}
+                </div>
+                <div class="pm-edit-actions">
+                  <button class="btn btn-ghost btn-sm" data-cat-toggle="${esc(row.id)}">${row.status === "active" ? "Deactivate" : "Activate"}</button>
+                  <button class="btn btn-ghost btn-sm pm-danger-btn" data-cat-delete="${esc(row.id)}">Delete Category</button>
+                </div>
+              </div>
+            </div>
+          </article>`;
+        }).join("")}
+      </div>` : `<div class="empty-state"><h3>No categories yet</h3><p>Add a category to start building the catalogue.</p><button class="btn" id="add-category-empty">Add Category</button></div>`}`;
+  }
+
+  function mountCategories(root) {
+    if (!JA.isFullAdmin()) return;
+    const add = () => openCategoryModal(null, null);
+    const addBtn = root.querySelector("#add-category");
+    if (addBtn) addBtn.addEventListener("click", add);
+    const addEmpty = root.querySelector("#add-category-empty");
+    if (addEmpty) addEmpty.addEventListener("click", add);
+
+    let pendingCategoryImage = null;
+    const fileInput = root.querySelector("#cm-image-input");
+    const pickCategoryImage = (categoryId) => {
+      if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage category images.", true); return; }
+      pendingCategoryImage = categoryId;
+      fileInput.value = "";
+      fileInput.click();
+    };
+    if (fileInput) {
+      fileInput.addEventListener("change", () => {
+        const file = fileInput.files && fileInput.files[0];
+        const categoryId = pendingCategoryImage;
+        pendingCategoryImage = null;
+        if (!file || !categoryId) return;
+        const err = JA.categoryImageStore.validateFile(file);
+        if (err) { JA.toast(err, true); return; }
+        openCategoryImagePreview(categoryId, file, JA.categoryImageStore.has(categoryId) ? "change" : "upload");
+      });
+    }
+
+    root.querySelectorAll("[data-cat-edit]").forEach(b => b.addEventListener("click", () => openCategoryModal(b.dataset.catEdit, null)));
+    root.querySelectorAll("[data-cat-sub]").forEach(b => b.addEventListener("click", () => openCategoryModal(null, b.dataset.catSub)));
+    root.querySelectorAll("[data-cat-image]").forEach(b => b.addEventListener("click", () => pickCategoryImage(b.dataset.catImage)));
+    root.querySelectorAll("[data-cat-image-remove]").forEach(b => b.addEventListener("click", () => openCategoryImageRemove(b.dataset.catImageRemove)));
+    root.querySelectorAll("[data-cat-toggle]").forEach(b => b.addEventListener("click", () => {
+      const cat = JA.categoryById(b.dataset.catToggle);
+      if (!cat) { JA.toast("Category not found.", true); return; }
+      const next = cat.status === "active" ? "inactive" : "active";
+      const r = JA.setCategoryStatus(cat.id, next);
+      if (!r.ok) { JA.toast(r.msg, true); return; }
+      JA.render();
+      if (next === "inactive") JA.toast("Category deactivated — hidden from customers, along with products assigned to it.");
+      else JA.toast(JA.isCategoryActive(r.cat) ? "Category activated." : "Category activated, but it stays hidden until its parent category is active.");
+    }));
+    root.querySelectorAll("[data-cat-delete]").forEach(b => b.addEventListener("click", () => openCategoryDelete(b.dataset.catDelete)));
+  }
+
+  function openCategoryModal(id, parentPreset) {
+    if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage categories.", true); return; }
+    const c = id ? JA.categoryById(id) : null;
+    if (id && !c) { JA.toast("Category not found.", true); return; }
+    const isNew = !c;
+    const parentDefault = c ? (c.parentId || "") : (parentPreset || "");
+    const options = JA.categoryTreeWithDepth().filter(row => {
+      if (!c) return true;
+      if (row.id === c.id) return false;
+      return !JA.isDescendant(row.id, c.id);
+    });
+    const defaultOrder = c ? c.order : JA.nextCategoryOrder(parentDefault || null);
+    const body = `
+      <form id="category-form" class="stack">
+        <div class="form-grid">
+          <div class="field"><label>Category name</label><input class="input" name="name" required maxlength="60" value="${c ? esc(c.name) : ""}" placeholder="Example: Blazers" /></div>
+          <div class="field"><label>Display order</label><input class="input" name="order" type="number" min="0" step="1" required value="${defaultOrder}" /></div>
+          <div class="field"><label>Parent category</label>
+            <select class="select" name="parentId">
+              <option value="">None (top-level category)</option>
+              ${options.map(row => `<option value="${esc(row.id)}" ${parentDefault === row.id ? "selected" : ""}>${"— ".repeat(row.depth)}${esc(row.name)}${row.status !== "active" ? " (inactive)" : ""}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="notice small">Category names are unique. Renaming updates linked products automatically. Display order controls customer navigation and shop listing order. Choose a parent here or use Add Subcategory on any category card.</div>
+        <button class="btn" type="submit">${isNew ? "Add Category" : "Save Category"}</button>
+      </form>`;
+    JA.openModal(isNew ? "Add Category" : "Edit Category", body, {
+      onMount(form) {
+        form.querySelector("#category-form").addEventListener("submit", (e) => {
+          e.preventDefault();
+          if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage categories.", true); return; }
+          const fd = Object.fromEntries(new FormData(e.target).entries());
+          const res = JA.saveCategory({
+            id: c ? c.id : null,
+            name: fd.name,
+            parentId: fd.parentId || null,
+            order: fd.order
+          });
+          if (!res.ok) { JA.toast(res.msg, true); return; }
+          JA.closeModal();
+          JA.render();
+          JA.toast(res.msg);
+        });
+      }
+    });
+  }
+
+  function openCategoryImagePreview(categoryId, file, mode) {
+    const c = JA.categoryById(categoryId);
+    if (!c) return;
+    if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage category images.", true); return; }
+    const previewUrl = URL.createObjectURL(file);
+    const title = mode === "change" ? "Change Category Image" : "Upload Category Image";
+    const actionLabel = title;
+    const sizeMb = Math.max(0.01, file.size / (1024 * 1024)).toFixed(2);
+    const body = `
+      <div class="img-preview">
+        <div class="img-preview-box"><img src="${previewUrl}" alt="Preview for ${esc(c.name)}" /></div>
+        <div class="img-preview-meta">
+          <div class="eyebrow">Category · Display order ${c.order}</div>
+          <h3 style="font-family:var(--serif);font-size:1.35rem;margin:4px 0 10px">${esc(c.name)}</h3>
+          <p class="small muted" style="margin:0 0 4px"><strong>${esc(file.name || "image")}</strong></p>
+          <p class="small muted" style="margin:0 0 12px">${esc(file.type || "image")} · ${sizeMb} MB</p>
+          <div class="notice small">This is a preview only. Click <strong>${actionLabel}</strong> to save it for this category. Other categories, products and images will not change. The image appears automatically on the customer shop for active categories.</div>
+          <div class="row wrap" style="margin-top:16px;gap:8px">
+            <button class="btn" id="cat-img-save-btn">${actionLabel}</button>
+            <button class="btn btn-ghost" id="cat-img-cancel-btn">Cancel</button>
+          </div>
+        </div>
+      </div>`;
+    JA.openModal(title, body, {
+      onClose() { URL.revokeObjectURL(previewUrl); },
+      onMount(m) {
+        const saveBtn = m.querySelector("#cat-img-save-btn");
+        const cancelBtn = m.querySelector("#cat-img-cancel-btn");
+        cancelBtn.addEventListener("click", () => JA.closeModal());
+        saveBtn.addEventListener("click", () => {
+          if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage category images.", true); return; }
+          saveBtn.disabled = true; saveBtn.textContent = "Saving…";
+          JA.categoryImageStore.save(c.id, file).then(() => {
+            c.image = file.name || "category-image";
+            c.updatedAt = JA.today();
+            JA.save();
+            JA.closeModal();
+            JA.render();
+            JA.toast("Category image saved for " + c.name + ".");
+          }).catch(err => {
+            saveBtn.disabled = false; saveBtn.textContent = actionLabel;
+            JA.toast(err && err.message ? err.message : "Could not save category image.", true);
+          });
+        });
+      }
+    });
+  }
+
+  function openCategoryImageRemove(categoryId) {
+    const c = JA.categoryById(categoryId);
+    if (!c) return;
+    if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage category images.", true); return; }
+    const img = JA.categoryImage(c);
+    const body = `
+      <div class="img-preview">
+        <div class="img-preview-box">${img ? `<img src="${img}" alt="${esc(c.name)}" />` : `<span class="small muted">No image</span>`}</div>
+        <div class="img-preview-meta">
+          <div class="eyebrow">Category · Display order ${c.order}</div>
+          <h3 style="font-family:var(--serif);font-size:1.35rem;margin:4px 0 10px">${esc(c.name)}</h3>
+          <div class="notice small">Remove the uploaded category image? The category, products and product images will stay unchanged. Customer category cards will stop showing this image. This cannot be undone.</div>
+          <div class="row wrap" style="margin-top:16px;gap:8px">
+            <button class="btn btn-danger" id="cat-img-remove-confirm">Remove Image</button>
+            <button class="btn btn-ghost" id="cat-img-remove-cancel">Cancel</button>
+          </div>
+        </div>
+      </div>`;
+    JA.openModal("Remove Category Image", body, {
+      onMount(m) {
+        const removeBtn = m.querySelector("#cat-img-remove-confirm");
+        const cancelBtn = m.querySelector("#cat-img-remove-cancel");
+        cancelBtn.addEventListener("click", () => JA.closeModal());
+        removeBtn.addEventListener("click", () => {
+          if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage category images.", true); return; }
+          removeBtn.disabled = true; removeBtn.textContent = "Removing…";
+          JA.categoryImageStore.remove(c.id).then(() => {
+            c.image = "";
+            c.updatedAt = JA.today();
+            JA.save();
+            JA.closeModal();
+            JA.render();
+            JA.toast("Category image removed for " + c.name + ".");
+          }).catch(err => {
+            removeBtn.disabled = false; removeBtn.textContent = "Remove Image";
+            JA.toast(err && err.message ? err.message : "Could not remove category image.", true);
+          });
+        });
+      }
+    });
+  }
+
+  function openCategoryDelete(categoryId) {
+    if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage categories.", true); return; }
+    const c = JA.categoryById(categoryId);
+    if (!c) { JA.toast("Category not found.", true); return; }
+    const info = JA.categoryReferenceInfo(c.id);
+    if (!info.ok) { JA.toast("Category not found.", true); return; }
+    if (info.products.length || info.children.length) {
+      const counts = [];
+      if (info.products.length) counts.push(info.products.length + " product" + (info.products.length === 1 ? "" : "s"));
+      if (info.children.length) counts.push(info.children.length + " subcategor" + (info.children.length === 1 ? "y" : "ies"));
+      const body = `
+        <div class="stack">
+          <div class="notice small"><strong>${esc(c.name)}</strong> still has ${counts.join(" and ")}. To preserve catalogue, stock and product history, it cannot be permanently deleted while those links exist.</div>
+          <p class="small muted" style="margin:0">Move or reassign the linked products and subcategories first, or deactivate the category to hide it and its products from the customer shop.</p>
+          <div class="row wrap" style="gap:8px">
+            ${c.status === "active" ? `<button class="btn btn-danger" id="cat-deact-instead">Deactivate Category</button>` : ""}
+            <button class="btn btn-ghost" id="cat-delete-close">Close</button>
+          </div>
+        </div>`;
+      JA.openModal("Delete Category", body, {
+        onMount(m) {
+          m.querySelector("#cat-delete-close").addEventListener("click", () => JA.closeModal());
+          const deact = m.querySelector("#cat-deact-instead");
+          if (deact) deact.addEventListener("click", () => {
+            const r = JA.setCategoryStatus(c.id, "inactive");
+            if (!r.ok) { JA.toast(r.msg, true); return; }
+            JA.closeModal();
+            JA.render();
+            JA.toast("Category deactivated — hidden from customers, along with products assigned to it.");
+          });
+        }
+      });
+      return;
+    }
+    const img = JA.categoryImage(c);
+    const body = `
+      <div class="img-preview">
+        <div class="img-preview-box">${img ? `<img src="${img}" alt="${esc(c.name)}" />` : `<span class="cat-placeholder" aria-hidden="true">${esc(String(c.name).slice(0, 2).toUpperCase())}</span>`}</div>
+        <div class="img-preview-meta">
+          <div class="eyebrow">Category · Display order ${c.order}</div>
+          <h3 style="font-family:var(--serif);font-size:1.35rem;margin:4px 0 10px">${esc(c.name)}</h3>
+          <div class="notice small">This category has no products or subcategories. <strong>Delete Category</strong> will permanently remove the category record and its uploaded category image. Existing products, orders, stock records and product images will not be affected.</div>
+          <div class="row wrap" style="margin-top:16px;gap:8px">
+            <button class="btn btn-danger" id="cat-delete-confirm">Delete Category</button>
+            <button class="btn btn-ghost" id="cat-delete-cancel">Cancel</button>
+          </div>
+        </div>
+      </div>`;
+    JA.openModal("Delete Category", body, {
+      onMount(m) {
+        const confirmBtn = m.querySelector("#cat-delete-confirm");
+        const cancelBtn = m.querySelector("#cat-delete-cancel");
+        cancelBtn.addEventListener("click", () => JA.closeModal());
+        confirmBtn.addEventListener("click", () => {
+          const r = JA.deleteCategory(c.id);
+          if (!r.ok) { JA.toast(r.msg, true); return; }
+          JA.closeModal();
+          JA.render();
+          JA.toast(r.msg);
+        });
+      }
+    });
+  }
+
   /* ---------------- Products ---------------- */
   function productAvailableTotal(p) {
     return (p.colors || []).reduce((sum, c) =>
       sum + (p.sizes || []).reduce((n, s) => n + JA.available(p, c.name, s), 0), 0);
   }
 
-  function viewProducts() {
+  function viewProducts(q) {
     const fullAdmin = JA.isFullAdmin();
+    const showRemoved = !!(q && q.get("show") === "removed");
+    const liveProducts = JA.state.products.filter(p => !p.deletedAt);
+    const removedCount = JA.state.products.length - liveProducts.length;
+    const activeCount = liveProducts.filter(p => p.status === "active").length;
+    const archivedCount = liveProducts.length - activeCount;
+    const list = showRemoved ? JA.state.products : liveProducts;
     return `
       <div class="between pm-toolbar" style="margin-bottom:12px">
         <div>
-          <p class="small muted" style="margin:0">${JA.state.products.length} styles · manage product details and images</p>
-          <p class="tiny muted" style="margin:4px 0 0">JPG, JPEG, PNG, WEBP · max 12 MB · preview before saving${fullAdmin ? "" : " · image changes are Admin/Owner only"}</p>
+          <p class="small muted" style="margin:0">${liveProducts.length} styles · ${activeCount} active · ${archivedCount} archived${removedCount ? ` · ${removedCount} removed` : ""} · manage product details and images</p>
+          <p class="tiny muted" style="margin:4px 0 0">JPG, JPEG, PNG, WEBP · max 12 MB · preview before saving${fullAdmin ? "" : " · View only — Admin/Owner manages products and images"}</p>
         </div>
-        <button class="btn btn-sm" id="add-product">Add product</button>
+        <div class="row wrap">
+          ${removedCount ? `<a class="btn btn-ghost btn-sm" href="#/admin?tab=products${showRemoved ? "" : "&show=removed"}">${showRemoved ? "Hide Removed" : `Show Removed (${removedCount})`}</a>` : ""}
+          ${fullAdmin ? `<button class="btn btn-sm" id="add-product">Add Product</button>` : `<span class="pm-admin-note">View only — Admin/Owner manages products</span>`}
+        </div>
       </div>
-      <input id="pm-image-input" class="pm-file-input" type="file"
+      ${fullAdmin ? `<input id="pm-image-input" class="pm-file-input" type="file"
         accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" tabindex="-1" aria-hidden="true" />
+      <input id="pm-images-input" class="pm-file-input" type="file" multiple
+        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" tabindex="-1" aria-hidden="true" />` : ""}
       <div class="pm-list">
-        ${JA.state.products.map(p => {
+        ${list.map(p => {
+          const deleted = !!p.deletedAt;
+          const isActive = p.status === "active" && !deleted;
+          const cat = JA.productCategory(p);
+          const catName = cat ? cat.name : (p.category || "—");
+          const catActive = cat ? JA.isCategoryActive(cat) : false;
           const c0 = p.colors[0] && p.colors[0].name;
           const img = JA.productImage(p, c0);
           const hasUploaded = !!(JA.imageStore && JA.imageStore.has(p.id));
           const meta = hasUploaded ? JA.imageStore.getMeta(p.id) : null;
+          const gallery = JA.imageStore && typeof JA.imageStore.getGallery === "function" ? JA.imageStore.getGallery(p.id) : [];
           const available = productAvailableTotal(p);
           const colourDots = p.colors.map(c => `<span class="pm-colour"><span class="swatch" style="background:${c.hex}"></span>${esc(c.name)}</span>`).join("");
           const sizeList = (p.sizes || []).map(s => `<span class="pm-size">${esc(s)}</span>`).join("");
-          const imageButtons = fullAdmin
-            ? `<button class="btn btn-ghost btn-sm pm-img-btn" data-img-upload="${p.id}" title="Upload a new image for this product">Add / Upload Image</button>
-               <button class="btn btn-ghost btn-sm pm-img-btn" data-img-replace="${p.id}" title="Replace this product's image">Change / Replace Image</button>
-               <button class="btn btn-ghost btn-sm pm-img-btn danger" data-img-remove="${p.id}" ${hasUploaded ? "" : "disabled"} title="${hasUploaded ? "Remove the uploaded image" : "No uploaded image to remove"}">Remove Image</button>`
-            : `<span class="pm-admin-note">Image changes: Admin/Owner only</span>`;
+          const imageButtons = !fullAdmin
+            ? `<span class="pm-admin-note">View only — image changes are Admin/Owner only</span>`
+            : deleted
+              ? `<span class="pm-admin-note">Removed product — image controls hidden; images preserved</span>`
+              : `<button class="btn btn-ghost btn-sm pm-img-btn" data-img-upload="${p.id}" title="Upload a new image for this product">Add / Upload Image</button>
+                 <button class="btn btn-ghost btn-sm pm-img-btn" data-img-replace="${p.id}" title="Replace this product's main image">Change / Replace Image</button>
+                 <button class="btn btn-ghost btn-sm pm-img-btn danger" data-img-remove="${p.id}" ${hasUploaded ? "" : "disabled"} title="${hasUploaded ? "Remove the uploaded main image" : "No uploaded main image to remove"}">Remove Image</button>
+                 <button class="btn btn-ghost btn-sm pm-img-btn" data-images-upload="${p.id}" title="Upload multiple product images">Upload Product Images</button>`;
+          const manageButtons = fullAdmin
+            ? (deleted
+              ? `<button class="btn btn-ghost btn-sm" data-restore="${p.id}">Restore Product</button>`
+              : `<button class="btn btn-ghost btn-sm" data-edit="${p.id}">Edit Product</button>
+                 <button class="btn btn-ghost btn-sm" data-toggle-product="${p.id}">${isActive ? "Deactivate" : "Activate"}</button>
+                 <button class="btn btn-ghost btn-sm pm-danger-btn" data-delete-product="${p.id}">Delete Product</button>`)
+            : "";
+          const statusBadge = deleted
+            ? `<span class="badge bad">Removed</span>`
+            : (p.status === "active" ? JA.badge("Published") : JA.badge("Archived"));
+          const catNote = !deleted && isActive && !catActive ? ` <span class="badge warn">Category inactive</span>` : "";
           return `
-          <article class="pm-card" data-product-id="${esc(p.id)}">
+          <article class="pm-card ${deleted ? "is-removed" : ""}" data-product-id="${esc(p.id)}">
             <div class="pm-media">
               <div class="pm-thumb">
                 <img src="${img}" alt="${esc(p.name)}" loading="lazy" />
@@ -191,22 +558,32 @@ window.JA = window.JA || {};
               <div class="pm-head">
                 <div>
                   <h3 class="pm-name">${esc(p.name)}</h3>
-                  <div class="pm-sub">${esc(p.code)} · ${esc(p.category)} · ${p.quoteOnly ? "Quote only" : money(p.price)} · MOQ ${p.moq} pcs</div>
+                  <div class="pm-sub">${esc(p.code)} · ${esc(catName)} · ${p.quoteOnly ? "Quote only" : money(p.price)} · MOQ ${p.moq} pcs</div>
                 </div>
-                <span class="pm-status">${p.status === "active" ? JA.badge("Published") : JA.badge("Archived")}</span>
+                <span class="pm-status">${statusBadge}${catNote}</span>
               </div>
               <div class="pm-facts">
                 <span><strong>${p.colors.length}</strong> colours</span>
                 <span><strong>${(p.sizes || []).length}</strong> sizes</span>
                 <span><strong>${available}</strong> available pcs</span>
+                ${gallery.length ? `<span><strong>${gallery.length}</strong> extra image${gallery.length === 1 ? "" : "s"}</span>` : ""}
                 <span>Lead time: <strong>${esc(p.lead || "—")}</strong></span>
               </div>
               <div class="pm-colours">${colourDots || `<span class="small muted">No colours</span>`}</div>
               <div class="pm-sizes" aria-label="Sizes">${sizeList || `<span class="small muted">No sizes</span>`}</div>
+              ${gallery.length ? `<div class="pm-gallery">
+                <div class="tiny muted">Additional gallery images (${gallery.length})</div>
+                <div class="pm-gallery-row">
+                  ${gallery.map(g => `<div class="pm-gallery-item" title="${esc(g.name)}">
+                    <img src="${g.url}" alt="${esc(p.name)} — ${esc(g.name)}" loading="lazy" />
+                    ${fullAdmin && !deleted ? `<button type="button" class="pm-gallery-remove" data-gallery-remove="${esc(g.id)}" data-gallery-product="${esc(p.id)}" aria-label="Remove ${esc(g.name)}" title="Remove this gallery image">×</button>` : ""}
+                  </div>`).join("")}
+                </div>
+              </div>` : ""}
               <div class="pm-actions">
                 <div class="pm-img-actions">${imageButtons}</div>
                 <div class="pm-edit-actions">
-                  <button class="btn btn-ghost btn-sm" data-edit="${p.id}">Edit</button>
+                  ${manageButtons}
                   <button class="btn btn-ghost btn-sm" data-stock="${p.id}">Stock</button>
                 </div>
               </div>
@@ -216,11 +593,36 @@ window.JA = window.JA || {};
       </div>`;
   }
 
-  function mountProducts(root) {
-    const open = (id) => productModal(id, root);
-    root.querySelector("#add-product").addEventListener("click", () => open(null));
+  function mountProducts(q, root) {
+    const fullAdmin = JA.isFullAdmin();
+    const open = (id) => productModal(id);
+    const addBtn = root.querySelector("#add-product");
+    if (addBtn) addBtn.addEventListener("click", () => open(null));
     root.querySelectorAll("[data-edit]").forEach(b => b.addEventListener("click", () => open(b.dataset.edit)));
     root.querySelectorAll("[data-stock]").forEach(b => b.addEventListener("click", () => { location.hash = "#/admin?tab=inventory&pid=" + b.dataset.stock; }));
+
+    root.querySelectorAll("[data-toggle-product]").forEach(b => b.addEventListener("click", () => {
+      const p = JA.product(b.dataset.toggleProduct);
+      if (!p) { JA.toast("Product not found.", true); return; }
+      const next = p.status === "active" ? "archived" : "active";
+      const r = JA.setProductStatus(p.id, next);
+      if (!r.ok) { JA.toast(r.msg, true); return; }
+      JA.render();
+      const cat = JA.productCategory(p);
+      if (next === "archived") JA.toast("Product deactivated — hidden from customers; stock and history preserved.");
+      else if (cat && JA.isCategoryActive(cat)) JA.toast("Product activated.");
+      else JA.toast("Product activated, but it stays hidden until its category is active.");
+    }));
+
+    root.querySelectorAll("[data-delete-product]").forEach(b => b.addEventListener("click", () => openProductDelete(b.dataset.deleteProduct)));
+    root.querySelectorAll("[data-restore]").forEach(b => b.addEventListener("click", () => {
+      const r = JA.restoreProduct(b.dataset.restore);
+      if (!r.ok) { JA.toast(r.msg, true); return; }
+      JA.render();
+      JA.toast(r.msg);
+    }));
+
+    if (!fullAdmin) return;
 
     let pendingImage = null;
     const fileInput = root.querySelector("#pm-image-input");
@@ -244,6 +646,184 @@ window.JA = window.JA || {};
     root.querySelectorAll("[data-img-upload]").forEach(b => b.addEventListener("click", () => pickImage(b.dataset.imgUpload, "upload")));
     root.querySelectorAll("[data-img-replace]").forEach(b => b.addEventListener("click", () => pickImage(b.dataset.imgReplace, "replace")));
     root.querySelectorAll("[data-img-remove]").forEach(b => b.addEventListener("click", () => { if (!b.disabled) openImageRemove(b.dataset.imgRemove); }));
+
+    let pendingImages = null;
+    const multiInput = root.querySelector("#pm-images-input");
+    const pickImages = (productId) => {
+      if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage product images.", true); return; }
+      pendingImages = productId;
+      multiInput.value = "";
+      multiInput.click();
+    };
+    if (multiInput) {
+      multiInput.addEventListener("change", () => {
+        const files = Array.from(multiInput.files || []);
+        const productId = pendingImages;
+        pendingImages = null;
+        if (!files.length || !productId) return;
+        for (const file of files) {
+          const err = JA.imageStore.validateFile(file);
+          if (err) { JA.toast((file.name ? file.name + ": " : "") + err, true); return; }
+        }
+        openProductImagesPreview(productId, files);
+      });
+    }
+    root.querySelectorAll("[data-images-upload]").forEach(b => b.addEventListener("click", () => pickImages(b.dataset.imagesUpload)));
+    root.querySelectorAll("[data-gallery-remove]").forEach(b => b.addEventListener("click", () => openGalleryImageRemove(b.dataset.galleryProduct, b.dataset.galleryRemove)));
+  }
+
+  function openProductImagesPreview(productId, files) {
+    const p = JA.product(productId);
+    if (!p) { JA.toast("Product not found.", true); return; }
+    if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage product images.", true); return; }
+    const hasPrimary = JA.imageStore.has(productId);
+    const previewUrls = files.map(f => URL.createObjectURL(f));
+    const title = "Upload Product Images";
+    const body = `
+      <div class="img-preview">
+        <div class="multi-preview">
+          ${files.map((f, i) => `<div class="multi-preview-item">
+            <img src="${previewUrls[i]}" alt="Preview ${esc(f.name || ("image " + (i + 1)))}" />
+            ${!hasPrimary && i === 0 ? `<span class="pm-img-badge uploaded">Main image</span>` : ""}
+          </div>`).join("")}
+        </div>
+        <div class="img-preview-meta">
+          <div class="eyebrow">${esc(p.category)} · ${esc(p.code)}</div>
+          <h3 style="font-family:var(--serif);font-size:1.35rem;margin:4px 0 10px">${esc(p.name)}</h3>
+          <ul class="multi-file-list">
+            ${files.map((f, i) => `<li>${esc(f.name || ("image " + (i + 1)))} · ${Math.max(0.01, f.size / (1024 * 1024)).toFixed(2)} MB${!hasPrimary && i === 0 ? " · main image" : " · gallery"}</li>`).join("")}
+          </ul>
+          <div class="notice small">
+            ${hasPrimary
+              ? `The existing main product image will stay unchanged. All ${files.length} selected image${files.length === 1 ? "" : "s"} will be added to this product's gallery.`
+              : `${esc(files[0].name || "The first image")} will be saved as the main product image${files.length > 1 ? ` and the remaining ${files.length - 1} image${files.length - 1 === 1 ? "" : "s"} will be added to the gallery` : ""}.`}
+            Click <strong>Upload Product Images</strong> to preview-save them for this product only. Existing products and images will not change.
+          </div>
+          <div class="row wrap" style="margin-top:16px;gap:8px">
+            <button class="btn" id="pm-multi-save">Upload Product Images</button>
+            <button class="btn btn-ghost" id="pm-multi-cancel">Cancel</button>
+          </div>
+        </div>
+      </div>`;
+    JA.openModal(title, body, {
+      onClose() { previewUrls.forEach(url => URL.revokeObjectURL(url)); },
+      onMount(m) {
+        const saveBtn = m.querySelector("#pm-multi-save");
+        const cancelBtn = m.querySelector("#pm-multi-cancel");
+        cancelBtn.addEventListener("click", () => JA.closeModal());
+        saveBtn.addEventListener("click", () => {
+          if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage product images.", true); return; }
+          saveBtn.disabled = true; saveBtn.textContent = "Saving…";
+          const extras = hasPrimary ? files : files.slice(1);
+          const primaryStep = hasPrimary
+            ? Promise.resolve()
+            : JA.imageStore.save(productId, files[0]).then(() => {
+                p.image = files[0].name || "uploaded-image";
+                p.updatedAt = JA.today();
+                JA.save();
+              });
+          primaryStep.then(() => extras.length ? JA.imageStore.saveGallery(productId, extras) : Promise.resolve([]))
+            .then(savedExtras => {
+              JA.closeModal();
+              JA.render();
+              const added = (hasPrimary ? 0 : 1) + (savedExtras ? savedExtras.length : 0);
+              JA.toast(added + " product image" + (added === 1 ? "" : "s") + " saved for " + p.name + ".");
+            }).catch(err => {
+              saveBtn.disabled = false; saveBtn.textContent = title;
+              JA.toast(err && err.message ? err.message : "Could not save product images.", true);
+            });
+        });
+      }
+    });
+  }
+
+  function openGalleryImageRemove(productId, imageId) {
+    const p = JA.product(productId);
+    const gallery = JA.imageStore && typeof JA.imageStore.getGallery === "function" ? JA.imageStore.getGallery(productId) : [];
+    const item = gallery.find(g => g.id === imageId);
+    if (!p || !item) { JA.toast("Gallery image not found.", true); return; }
+    if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage product images.", true); return; }
+    const sizeMb = Math.max(0.01, (item.size || 0) / (1024 * 1024)).toFixed(2);
+    const body = `
+      <div class="img-preview">
+        <div class="img-preview-box"><img src="${item.url}" alt="${esc(item.name || p.name)}" /></div>
+        <div class="img-preview-meta">
+          <div class="eyebrow">${esc(p.category)} · ${esc(p.code)}</div>
+          <h3 style="font-family:var(--serif);font-size:1.35rem;margin:4px 0 10px">${esc(p.name)}</h3>
+          <p class="small muted" style="margin:0 0 4px"><strong>${esc(item.name || "gallery image")}</strong></p>
+          <p class="small muted" style="margin:0 0 12px">${esc(item.type || "image")} · ${sizeMb} MB</p>
+          <div class="notice small">Remove this additional gallery image? The main product image, product details and other images will not change. This cannot be undone.</div>
+          <div class="row wrap" style="margin-top:16px;gap:8px">
+            <button class="btn btn-danger" id="gallery-remove-confirm">Remove Image</button>
+            <button class="btn btn-ghost" id="gallery-remove-cancel">Cancel</button>
+          </div>
+        </div>
+      </div>`;
+    JA.openModal("Remove Gallery Image", body, {
+      onMount(m) {
+        const removeBtn = m.querySelector("#gallery-remove-confirm");
+        const cancelBtn = m.querySelector("#gallery-remove-cancel");
+        cancelBtn.addEventListener("click", () => JA.closeModal());
+        removeBtn.addEventListener("click", () => {
+          if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage product images.", true); return; }
+          removeBtn.disabled = true; removeBtn.textContent = "Removing…";
+          JA.imageStore.removeGallery(productId, imageId).then(() => {
+            JA.closeModal();
+            JA.render();
+            JA.toast("Gallery image removed for " + p.name + ". Main image is unchanged.");
+          }).catch(err => {
+            removeBtn.disabled = false; removeBtn.textContent = "Remove Image";
+            JA.toast(err && err.message ? err.message : "Could not remove gallery image.", true);
+          });
+        });
+      }
+    });
+  }
+
+  function openProductDelete(productId) {
+    if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage products.", true); return; }
+    const p = JA.product(productId);
+    if (!p) { JA.toast("Product not found.", true); return; }
+    if (p.deletedAt) { JA.toast("Product is already removed.", true); return; }
+    const usage = JA.productUsage(p);
+    const linked = [];
+    if (usage.orders) linked.push(usage.orders + " order" + (usage.orders === 1 ? "" : "s"));
+    if (usage.designs) linked.push(usage.designs + " saved design" + (usage.designs === 1 ? "" : "s"));
+    if (usage.purchaseOrders) linked.push(usage.purchaseOrders + " vendor PO" + (usage.purchaseOrders === 1 ? "" : "s"));
+    if (usage.stock) linked.push(usage.stock + " pcs on hand");
+    if (usage.movements) linked.push(usage.movements + " stock movement" + (usage.movements === 1 ? "" : "s"));
+    const img = JA.productImage(p, p.colors[0] && p.colors[0].name);
+    const body = `
+      <div class="img-preview">
+        <div class="img-preview-box"><img src="${img}" alt="${esc(p.name)}" /></div>
+        <div class="img-preview-meta">
+          <div class="eyebrow">${esc(p.category)} · ${esc(p.code)}</div>
+          <h3 style="font-family:var(--serif);font-size:1.35rem;margin:4px 0 10px">${esc(p.name)}</h3>
+          <div class="notice small">
+            <strong>${esc(p.name)}</strong> will be removed from the customer shop, search, filters and category views immediately.
+            ${linked.length ? `It has linked records: ${esc(linked.join(" · "))}. ` : ""}
+            For safety this uses soft deletion/archiving — the product record, uploaded images, orders, stock and product history are kept, never erased. It can be restored from <strong>Show Removed</strong>.
+          </div>
+          <div class="row wrap" style="margin-top:16px;gap:8px">
+            <button class="btn btn-danger" id="product-delete-confirm">Delete Product</button>
+            <button class="btn btn-ghost" id="product-delete-cancel">Cancel</button>
+          </div>
+        </div>
+      </div>`;
+    JA.openModal("Delete Product", body, {
+      onMount(m) {
+        const confirmBtn = m.querySelector("#product-delete-confirm");
+        const cancelBtn = m.querySelector("#product-delete-cancel");
+        cancelBtn.addEventListener("click", () => JA.closeModal());
+        confirmBtn.addEventListener("click", () => {
+          const r = JA.archiveProduct(p.id);
+          if (!r.ok) { JA.toast(r.msg, true); return; }
+          JA.closeModal();
+          JA.render();
+          JA.toast(r.msg);
+        });
+      }
+    });
   }
 
   function openImagePreview(productId, file, mode) {
@@ -333,15 +913,20 @@ window.JA = window.JA || {};
   }
 
   function productModal(id) {
+    if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage products.", true); return; }
     const p = id ? JA.product(id) : null;
+    if (id && (!p || p.deletedAt)) { JA.toast("Product not found.", true); return; }
     const isNew = !p;
-    const cats = JA.categories;
+    const cats = JA.categoryTreeWithDepth();
+    const pCat = p ? JA.productCategory(p) : null;
+    const selectedCat = p ? (pCat ? pCat.name : p.category) : (cats[0] ? cats[0].name : "");
+    const defaultSizes = JA.categorySizes(selectedCat);
     const body = `
       <form id="product-form" class="stack">
         <div class="form-grid">
           <div class="field"><label>Product name</label><input class="input" name="name" required value="${p ? esc(p.name) : ""}" /></div>
           <div class="field"><label>Product code</label><input class="input" name="code" required value="${p ? esc(p.code) : "JA-"}" /></div>
-          <div class="field"><label>Category</label><select class="select" name="category">${cats.map(c => `<option ${p && p.category === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+          <div class="field"><label>Category</label><select class="select" name="category" required>${cats.map(c => `<option value="${esc(c.name)}" ${selectedCat === c.name ? "selected" : ""}>${"— ".repeat(c.depth)}${esc(c.name)}${c.status !== "active" ? " (inactive)" : ""}</option>`).join("")}</select></div>
           <div class="field"><label>Status</label><select class="select" name="status"><option ${p && p.status === "active" ? "selected" : ""}>active</option><option ${p && p.status === "archived" ? "selected" : ""}>archived</option></select></div>
           <div class="field"><label>Price (₹)</label><input class="input" name="price" type="number" min="0" step="1" value="${p ? p.price : 999}" /></div>
           <div class="field"><label>MOQ</label><input class="input" name="moq" type="number" min="1" value="${p ? p.moq : 10}" /></div>
@@ -349,50 +934,66 @@ window.JA = window.JA || {};
           <div class="field"><label>Quote only</label><label class="check" style="padding-top:8px"><input type="checkbox" name="quoteOnly" ${p && p.quoteOnly ? "checked" : ""}/> Hide price</label></div>
         </div>
         <div class="field"><label>Colours (comma separated, optional Name:#hex)</label><input class="input" name="colors" value="${p ? esc(p.colors.map(c => c.name).join(", ")) : "Black, Ivory, Gold"}" /></div>
+        <div class="field"><label>Sizes (comma separated)</label><input class="input" name="sizes" required value="${p ? esc((p.sizes || []).join(", ")) : esc(defaultSizes.join(", "))}" /></div>
         <div class="field"><label>Description</label><textarea class="textarea" name="desc">${p ? esc(p.desc) : ""}</textarea></div>
-        <div class="notice small">Size sets come from the category. Stock is managed separately in Inventory.</div>
+        <div class="notice small">Sizes default from the selected category; edit the sizes field to customise them for this product. Existing stock values are preserved and new colour/size combinations start at 0. Stock is managed separately in Inventory.</div>
         <button class="btn" type="submit">${isNew ? "Create product" : "Save product"}</button>
       </form>`;
 
-    JA.openModal(isNew ? "Add product" : "Edit " + p.name, body, {
+    JA.openModal(isNew ? "Add Product" : "Edit " + p.name, body, {
       onMount(form) {
-        form.querySelector("#product-form").addEventListener("submit", (e) => {
+        const formEl = form.querySelector("#product-form");
+        const catSelect = formEl.querySelector('[name="category"]');
+        const sizesInput = formEl.querySelector('[name="sizes"]');
+        if (catSelect && sizesInput) catSelect.addEventListener("change", () => {
+          sizesInput.value = JA.categorySizes(catSelect.value).join(", ");
+        });
+        formEl.addEventListener("submit", (e) => {
           e.preventDefault();
+          if (!JA.isFullAdmin()) { JA.toast("Only Admin/Owner accounts can manage products.", true); return; }
           const fd = Object.fromEntries(new FormData(e.target).entries());
-          const colours = parseColours(fd.colors);
+          const colours = parseColours(fd.colors, p ? p.colors : null);
+          const sizes = parseSizes(fd.sizes);
           if (!colours.length) { JA.toast("Add at least one colour.", true); return; }
-          const sizes = JA.sizesFor[fd.category];
-           if (isNew) {
+          if (!sizes.length) { JA.toast("Add at least one size.", true); return; }
+          const cat = JA.categoryByName(fd.category);
+          if (!cat) { JA.toast("Choose a valid category.", true); return; }
+          const now = JA.today();
+          if (isNew) {
             const np = {
-              id: JA.uid("p"), code: fd.code.trim(), name: fd.name.trim(), category: fd.category,
+              id: JA.uid("p"), code: fd.code.trim(), name: fd.name.trim(), category: cat.name, categoryId: cat.id,
               price: Number(fd.price) || 0, quoteOnly: !!fd.quoteOnly, moq: Number(fd.moq) || 1,
               lead: fd.lead.trim(), desc: fd.desc.trim(), status: fd.status,
-              colors: colours, sizes, stock: {}, image: ""
+              colors: colours, segments: JA.categorySegments(cat), sizes, stock: {}, image: "",
+              deletedAt: null, createdAt: now, updatedAt: now
             };
             colours.forEach(c => { np.stock[c.name] = {}; sizes.forEach(s => np.stock[c.name][s] = 0); });
-             JA.state.products.push(np);
-             JA.recordProductHistory(np, "Created");
+            JA.state.products.push(np);
+            JA.recordProductHistory(np, "Created");
             JA.logMovement({ productId: np.id, colour: "-", size: "-", delta: 0, note: "Product created" });
             JA.toast("Product created. Add stock in Inventory.");
-           } else {
-             JA.recordProductHistory(p, "Before edit");
-            p.name = fd.name.trim(); p.code = fd.code.trim(); p.category = fd.category;
+          } else {
+            const oldCat = JA.productCategory(p);
+            const categoryChanged = !oldCat || oldCat.id !== cat.id;
+            JA.recordProductHistory(p, "Before edit");
+            p.name = fd.name.trim(); p.code = fd.code.trim(); p.category = cat.name; p.categoryId = cat.id;
             p.price = Number(fd.price) || 0; p.quoteOnly = !!fd.quoteOnly; p.moq = Number(fd.moq) || 1;
             p.lead = fd.lead.trim(); p.desc = fd.desc.trim(); p.status = fd.status;
-            p.colors = colours; p.sizes = sizes;
+            if (categoryChanged || !Array.isArray(p.segments) || !p.segments.length) p.segments = JA.categorySegments(cat);
+            p.colors = colours; p.sizes = sizes; p.updatedAt = now;
             colours.forEach(c => {
               if (!p.stock[c.name]) { p.stock[c.name] = {}; sizes.forEach(s => p.stock[c.name][s] = 0); }
               sizes.forEach(s => { if (p.stock[c.name][s] == null) p.stock[c.name][s] = 0; });
             });
             JA.logMovement({ productId: p.id, colour: "-", size: "-", delta: 0, note: "Product details updated" });
             JA.toast("Product updated.");
-           }
-           const checked = JA.validateProduct(isNew ? JA.state.products[JA.state.products.length - 1] : p);
-           if (!checked.ok) {
-             JA.toast("Saved as draft: " + checked.issues[0], true);
-             (isNew ? JA.state.products[JA.state.products.length - 1] : p).status = "archived";
-           }
-           JA.save(); JA.closeModal(); JA.render();
+          }
+          const checked = JA.validateProduct(isNew ? JA.state.products[JA.state.products.length - 1] : p);
+          if (!checked.ok) {
+            JA.toast("Saved as draft: " + checked.issues[0], true);
+            (isNew ? JA.state.products[JA.state.products.length - 1] : p).status = "archived";
+          }
+          JA.save(); JA.closeModal(); JA.render();
         });
       }
     });

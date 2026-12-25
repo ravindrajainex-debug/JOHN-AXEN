@@ -8,7 +8,7 @@ window.JA = window.JA || {};
 
   JA.views.customize = function (q, id) {
     const p = JA.product(id);
-    if (!p) return { html: `<section class="section"><div class="container"><div class="empty-state"><h3>Product not found</h3><a class="btn" href="#/store">Back to shop</a></div></div></section>` };
+    if (!p || (JA.productVisible && !JA.productVisible(p))) return { html: `<section class="section"><div class="container"><div class="empty-state"><h3>Product unavailable</h3><p>This style is not currently available in the shop.</p><a class="btn" href="#/store">Back to shop</a></div></div></section>` };
     const u = JA.user();
     const colour = q.get("colour") || (p.colors[0] && p.colors[0].name);
     const size = q.get("size") || p.sizes[0];
